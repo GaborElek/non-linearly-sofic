@@ -8,19 +8,31 @@ import Mathlib.Algebra.MonoidAlgebra.Basic
 import Mathlib.GroupTheory.Commutator.Basic
 import Mathlib.Algebra.CharP.Two
 import Mathlib.Tactic.Abel
+import Mathlib.Tactic.FieldSimp
+import Mathlib.LinearAlgebra.Dual.Lemmas
+import Mathlib.Tactic.Ring
+import Mathlib.Data.Real.Basic
+import Mathlib.Tactic.Positivity
+import Mathlib.Tactic.NormNum
+import Mathlib.Algebra.Algebra.Subalgebra.Lattice
+import Mathlib.LinearAlgebra.Matrix.Notation
+import Mathlib.Tactic.FinCases
+import Mathlib.LinearAlgebra.Matrix.Transvection
+import Mathlib.LinearAlgebra.Matrix.SpecialLinearGroup
+import Mathlib.Tactic.LinearCombination
+import Mathlib.GroupTheory.PresentedGroup
+import Mathlib.Data.ZMod.Basic
+import Mathlib.FieldTheory.Finite.GaloisField
+import Mathlib.LinearAlgebra.Matrix.Rank
+import Mathlib.FieldTheory.IsAlgClosed.Classification
+import Mathlib.Analysis.Complex.Cardinality
+import Mathlib.Analysis.Complex.Polynomial.Basic
+import Mathlib.GroupTheory.FreeGroup.Basic
+import Mathlib.GroupTheory.Finiteness
 
 /-!
-Partial formalization of non-linearly-sofic.pdf, Lean 4.24.0 and mathlib v4.24.0.
-
-Theorem guide
-* Sofic.Hilbert.lemma2, Sofic.Hilbert.lemma3 and Sofic.proposition4.
-* Sofic.not_linearly_sofic is CONDITIONAL on perfection, non-hyperlinearity
-  and a TripleLaw for the elementary group. Inspect Sofic.TripleLaw and
-  Sofic.LinearlySofic for the exact statements.
-* The final sections prove separate partial results towards Lemmas 5 and 6
-  and Proposition 7. They do not construct the required law.
-* No specific amalgamated double or change of characteristic-zero field
-  is formalized here.
+Non-linearly sofic groups, Lean 4.24.0 and mathlib v4.24.0.
+See the README for the statements, conventions, and external hypothesis.
 -/
 
 /-! ## Sofic.Projection -/
@@ -2585,6 +2597,2343 @@ theorem shear (t : K) : S r (a+t • b) b = S r a b := by
 
 end Sofic.Arrays
 
+/-! ## Sofic.RankOne -/
+
+/-! Elementary membership by elimination at one nonzero coordinate.
+No generation theorem for the special linear group is needed. -/
+namespace Sofic
+open Matrix
+variable {n K R : Type*} [Fintype n] [DecidableEq n] [Ring R]
+
+def InEL (A : Matrix n n R) := ∃ x : EL n R, x.val.val = A
+theorem inEL_one : InEL (1 : Matrix n n R) := ⟨1,rfl⟩
+theorem InEL.mul {A B : Matrix n n R} (a : InEL A) (b : InEL B) : InEL (A*B) := by
+  obtain ⟨x,rfl⟩ := a
+  obtain ⟨y,rfl⟩ := b
+  exact ⟨x*y,rfl⟩
+
+theorem inEL_single (i j : n) (r : R) (h : i=j → r=0) :
+    InEL (1+single i j r) := by
+  by_cases e : i=j
+  · rw [h e,single_zero,add_zero]; exact inEL_one
+  exact ⟨elem e r,rfl⟩
+
+theorem InEL.add {A B : Matrix n n R} (a : InEL (1+A)) (b : InEL (1+B))
+    (h : A*B=0) : InEL (1+(A+B)) := by
+  have t := a.mul b
+  rwa [Matrix.add_mul,one_mul,Matrix.mul_add,mul_one,h,add_zero,add_assoc,add_comm B A] at t
+
+theorem inEL_sum {I : Type*} (s : Finset I) (f : I → Matrix n n R)
+    (a : ∀ i, InEL (1+f i)) (h : ∀ i j, f i * f j = 0) : InEL (1+∑ i ∈ s, f i) := by
+  classical
+  induction s using Finset.induction_on with
+  | empty => rw [Finset.sum_empty,add_zero]; exact inEL_one
+  | @insert i s hi ih =>
+    rw [Finset.sum_insert hi]
+    apply (a i).add ih
+    simp only [Finset.mul_sum,h,Finset.sum_const_zero]
+
+variable [Field K] [Algebra K R]
+
+def outer (x y : n → K) (r : R) : Matrix n n R := Matrix.of fun i j => (x i * y j) • r
+
+omit [Fintype n] [DecidableEq n] in
+theorem outer_entry (x y : n → K) (r : R) (i j : n) : outer x y r i j = (x i*y j) • r := rfl
+
+omit [DecidableEq n] in
+theorem outer_mul (x y z w : n → K) (r s : R) :
+    outer x y r * outer z w s = outer x w ((y ⬝ᵥ z) • (r*s)) := by
+  ext i j
+  simp only [Matrix.mul_apply,outer_entry,smul_mul_assoc,mul_smul_comm,smul_smul,
+    dotProduct,Finset.smul_sum,Finset.sum_smul]
+  apply Finset.sum_congr rfl
+  intro k _
+  congr 1
+  ring
+
+omit [Fintype n] [DecidableEq n] in
+theorem outer_zero (x y : n → K) : outer x y (0:R) = 0 := by ext; simp [outer_entry]
+
+theorem column (x : n → K) (j : n) (h : x j=0) (r : R) :
+    InEL (1+outer x (Pi.single j 1) r) := by
+  have e : outer x (Pi.single j 1) r = ∑ i, single i j (x i • r) := by
+    ext a b
+    by_cases q : j=b
+    · subst b; simp [outer_entry,Matrix.sum_apply,Matrix.single]
+    · simp [outer_entry,Matrix.sum_apply,Matrix.single,q,Ne.symm q]
+  rw [e]
+  apply inEL_sum _ _ (fun i => inEL_single i j _ (by rintro rfl; rw [h,zero_smul]))
+  intro i l
+  by_cases q : j=l
+  · subst l; simp [h]
+  · simp [q]
+
+theorem row (y : n → K) (j : n) (h : y j=0) (r : R) :
+    InEL (1+outer (Pi.single j 1) y r) := by
+  have e : outer (Pi.single j 1) y r = ∑ i, single j i (y i • r) := by
+    ext a b
+    by_cases q : j=a
+    · subst a; simp [outer_entry,Matrix.sum_apply,Matrix.single]
+    · simp [outer_entry,Matrix.sum_apply,Matrix.single,q,Ne.symm q]
+  rw [e]
+  apply inEL_sum _ _ (fun i => inEL_single j i _ (by rintro rfl; rw [h,zero_smul]))
+  intro i l
+  by_cases q : i=j
+  · subst i; simp [h]
+  · simp [q]
+
+theorem normalized (x y : n → K) (j : n) (hx : x j=1) (h : y ⬝ᵥ x=0) (r : R) :
+    InEL (1+outer x y r) := by
+  let e : n → K := Pi.single j 1
+  let w := x-e
+  let z := y-y j • e
+  have ee : e j=1 := Pi.single_eq_same _ _
+  have wj : w j=0 := by simp [w,hx,ee]
+  have zj : z j=0 := by simp [z,ee]
+  let T := outer w e (1:R)
+  let L := outer e z r
+  have T0 : T*T=0 := by
+    unfold T
+    rw [outer_mul,show e ⬝ᵥ w = 0 by simp [e,single_dotProduct,wj],zero_smul,outer_zero]
+  have a : InEL (1+T) := column w j wj _
+  have b : InEL (1+L) := row z j zj _
+  have c : InEL (1-T) := by
+    have H : outer w e (-1:R) = -T := by ext; simp [T,outer_entry]
+    rw [sub_eq_add_neg,← H]
+    exact column w j wj _
+  have g : (1+T)*L = outer x z r := by
+    unfold T L
+    rw [Matrix.add_mul,one_mul,outer_mul,one_mul,show e ⬝ᵥ e = 1 by
+      rw [show e=Pi.single j (1:K) from rfl,single_dotProduct,Pi.single_eq_same,one_mul],one_smul]
+    ext i k
+    rw [Matrix.add_apply,outer_entry,outer_entry,outer_entry,← _root_.add_smul,← _root_.add_mul,
+      show e i+w i=x i by unfold w; rw [Pi.sub_apply]; abel]
+  have zw : z ⬝ᵥ w = -y j := by
+    rw [show w=x-e from rfl,dotProduct_sub,show z ⬝ᵥ e=0 by simp [e,dotProduct_single,zj],
+      sub_zero,show z=y-y j • e from rfl,sub_dotProduct,h,smul_dotProduct,
+      show e ⬝ᵥ x = 1 by simp [e,single_dotProduct,hx],smul_eq_mul,mul_one,zero_sub]
+  have f : outer x z r * (1-T) = outer x y r := by
+    rw [mul_sub,mul_one,show T=outer w e (1:R) from rfl,outer_mul,zw,mul_one]
+    ext i k
+    simp only [Matrix.sub_apply,outer_entry,smul_smul,← sub_smul,z,Pi.sub_apply,
+      Pi.smul_apply,smul_eq_mul]
+    congr 1
+    ring
+  have A := (a.mul b).mul c
+  rw [mul_add,mul_one,g,add_mul,f,mul_sub,mul_one,add_mul,one_mul,T0,add_zero,
+    add_sub_cancel_right] at A
+  exact A
+
+theorem rank_one (x y : n → K) (h : y ⬝ᵥ x=0) (r : R) : InEL (1+outer x y r) := by
+  by_cases z : ∀ j, x j=0
+  · have H : outer x y r = 0 := by ext; simp [outer_entry,z]
+    rw [H,add_zero]; exact inEL_one
+  push Not at z
+  obtain ⟨j,hj⟩ := z
+  have a := normalized ((x j)⁻¹ • x) y j (by simp [hj]) (by rw [dotProduct_smul,h,smul_zero])
+    (x j • r)
+  have e : outer ((x j)⁻¹ • x) y (x j • r) = outer x y r := by
+    ext i k
+    simp only [outer_entry,Pi.smul_apply,smul_eq_mul,smul_smul]
+    congr 1
+    field_simp
+  rwa [e] at a
+end Sofic
+
+/-! ## Sofic.Frames -/
+
+/-! Counting ordered independent lists modulo an arbitrary forbidden subspace. -/
+noncomputable section
+namespace Sofic.Flags
+open Module Submodule
+open scoped Classical
+variable {A B : Type*} [Fintype A] [Fintype B]
+
+def pick (f : A → Prop) := Finset.univ.filter f
+
+@[simp] theorem mem_pick {f : A → Prop} {a : A} : a ∈ pick f ↔ f a := by simp [pick]
+
+theorem pick_prod (p : A → Prop) (q : A → B → Prop) :
+    (pick (fun z : A × B => p z.1 ∧ q z.1 z.2)).card =
+      ∑ a ∈ pick p, (pick (q a)).card := by
+  simp only [pick,Finset.card_filter,Finset.sum_filter,Fintype.sum_prod_type]
+  apply Finset.sum_congr rfl
+  intro a _
+  by_cases h : p a <;> simp [h]
+
+theorem pick_equiv (e : A ≃ B) (p : A → Prop) (q : B → Prop)
+    (h : ∀ a, p a ↔ q (e a)) : (pick p).card = (pick q).card := by
+  simp only [pick, Finset.card_filter]
+  exact Fintype.sum_equiv e _ _ fun a => by simp [h a]
+
+variable {K V : Type*} [Field K] [AddCommGroup V] [Module K V] {d : ℕ}
+
+def sp (K : Type*) [Field K] [Module K V] (v : Fin d → V) : Submodule K V :=
+  span K (Set.range v)
+
+theorem sp_le {U : Submodule K V} (v : Fin d → V) : sp K v ≤ U ↔ ∀ i, v i ∈ U := by
+  rw [sp,span_le]
+  exact ⟨fun h i => h ⟨i,rfl⟩,fun h _ ⟨i,e⟩ => e ▸ h i⟩
+
+theorem mem_sp (K : Type*) [Field K] [Module K V] (v : Fin d → V) (i : Fin d) :
+    v i ∈ sp K v := (sp_le v).mp le_rfl i
+
+theorem sp_zero (v : Fin 0 → V) : sp K v = ⊥ :=
+  bot_unique ((sp_le v).mpr fun i => Fin.elim0 i)
+
+theorem sp_cons (x : V) (v : Fin d → V) :
+    sp K (Fin.cons x v : Fin (d+1) → V) = (K ∙ x) ⊔ sp K v := by
+  apply le_antisymm
+  · apply (sp_le _).mpr
+    intro i
+    cases i using Fin.cases with
+    | zero => rw [Fin.cons_zero]; exact Submodule.mem_sup_left (mem_span_singleton_self x)
+    | succ i => rw [Fin.cons_succ]; exact Submodule.mem_sup_right (mem_sp K v i)
+  · apply sup_le
+    · rw [span_singleton_le_iff_mem]
+      exact mem_sp K (Fin.cons x v : Fin (d+1) → V) 0
+    · apply (sp_le v).mpr
+      intro i
+      simpa only [Fin.cons_succ] using mem_sp K (Fin.cons x v : Fin (d+1) → V) i.succ
+
+def Free (U : Submodule K V) (v : Fin d → V) :=
+  finrank K (U ⊔ sp K v : Submodule K V) = finrank K U + d
+
+def Ok (U L : Submodule K V) (v : Fin d → V) := sp K v ≤ L ∧ Free U v
+
+variable [FiniteDimensional K V]
+
+theorem dim_join (U W : Submodule K V) :
+    finrank K (U ⊔ W : Submodule K V) ≤ finrank K U + finrank K W := by
+  have := finrank_sup_add_finrank_inf_eq U W
+  omega
+
+theorem grow {U : Submodule K V} {x : V} (h : x ∉ U) :
+    finrank K (U ⊔ (K ∙ x) : Submodule K V) = finrank K U + 1 := by
+  have g : U < U ⊔ (K ∙ x) := lt_of_le_not_ge le_sup_left (fun f =>
+    h ((span_singleton_le_iff_mem _ _).mp (le_sup_right.trans f)))
+  have a := finrank_lt_finrank_of_lt g
+  have b := dim_join U ((K ∙ x))
+  rw [finrank_span_singleton (show x ≠ 0 by rintro rfl; exact h U.zero_mem)] at b
+  omega
+
+theorem size_sp (v : Fin d → V) : finrank K (sp K v) ≤ d := by
+  induction d with
+  | zero => simp [sp_zero]
+  | succ d ih =>
+    obtain ⟨⟨x,w⟩,rfl⟩ := (Fin.consEquiv (fun _ : Fin (d+1) => V)).surjective v
+    change finrank K (sp K (Fin.cons x w : Fin (d+1) → V)) ≤ _
+    rw [sp_cons]
+    by_cases h : x ∈ sp K w
+    · rw [sup_eq_right.mpr ((span_singleton_le_iff_mem _ _).mpr h)]
+      exact (ih w).trans (Nat.le_succ _)
+    · rw [sup_comm,grow h]; exact Nat.succ_le_succ (ih w)
+
+theorem grow_le (U : Submodule K V) (v : Fin d → V) :
+    finrank K (U ⊔ sp K v : Submodule K V) ≤ finrank K U + d :=
+  (dim_join _ _).trans (Nat.add_le_add_left (size_sp _) _)
+
+theorem ok_cons (U L : Submodule K V) (x : V) (v : Fin d → V) :
+    Ok U L (Fin.cons x v : Fin (d+1) → V) ↔
+      (x ∈ L ∧ x ∉ U) ∧ Ok (U ⊔ (K ∙ x)) L v := by
+  unfold Ok Free
+  rw [sp_cons,sup_le_iff,span_singleton_le_iff_mem,← sup_assoc]
+  by_cases h : x ∈ U
+  · rw [sup_eq_left.mpr ((span_singleton_le_iff_mem _ _).mpr h)]
+    have g := grow_le U v
+    simp [h,show finrank K (U ⊔ sp K v : Submodule K V) ≠ finrank K U + (d+1) by omega]
+  · rw [grow h,show finrank K U + (d+1) = finrank K U + 1 + d by omega]
+    simp only [h,not_false_eq_true,and_true,and_assoc]
+
+def choices (q r e : ℕ) : ℕ → ℕ
+  | 0 => 1
+  | k+1 => (q^r - q^e) * choices q r (e+1) k
+
+variable [Fintype K] [Fintype V]
+
+theorem card_sub (L : Submodule K V) :
+    (pick (fun x => x ∈ L)).card = Fintype.card K ^ finrank K L := by
+  letI : Fintype L := Fintype.ofFinite _
+  have E := Fintype.card_congr (Module.finBasis K L).equivFun.toEquiv
+  rw [Fintype.card_fun,Fintype.card_fin] at E
+  refine Eq.trans ?_ E
+  exact (Fintype.card_subtype (fun x => x ∈ L)).symm
+
+theorem card_first (U L : Submodule K V) :
+    (pick (fun x => x ∈ L ∧ x ∉ U)).card =
+      Fintype.card K ^ finrank K L - Fintype.card K ^ finrank K (U ⊓ L : Submodule K V) := by
+  rw [← card_sub,← card_sub]
+  have e : pick (fun x => x ∈ L ∧ x ∉ U) =
+      pick (fun x => x ∈ L) \ pick (fun x => x ∈ (U ⊓ L : Submodule K V)) := by
+    ext x; simp [Submodule.mem_inf]; tauto
+  rw [e,Finset.card_sdiff_of_subset]
+  intro x hx
+  exact mem_pick.mpr (mem_pick.mp hx).2
+
+theorem card_ok (U L : Submodule K V) (d : ℕ) :
+    (pick (Ok (d := d) U L)).card =
+    choices (Fintype.card K) (finrank K L) (finrank K (U ⊓ L : Submodule K V)) d := by
+  induction d generalizing U with
+  | zero =>
+    have e : pick (Ok (d := 0) U L) = Finset.univ := by
+      ext v; rw [mem_pick,Ok,Free,sp_zero v,sup_bot_eq,add_zero]; exact iff_of_true ⟨bot_le,rfl⟩ (Finset.mem_univ _)
+    rw [e,Finset.card_univ,choices]; simp
+  | succ d ih =>
+    let p (x : V) := x ∈ L ∧ x ∉ U
+    let q (x : V) := Ok (d := d) (U ⊔ (K ∙ x)) L
+    rw [← pick_equiv (Fin.consEquiv (fun _ : Fin (d+1) => V))
+      (fun z => p z.1 ∧ q z.1 z.2) (Ok U L) (fun z => (ok_cons U L z.1 z.2).symm)]
+    rw [pick_prod,choices,← card_first,← smul_eq_mul,← Finset.sum_const]
+    apply Finset.sum_congr rfl
+    intro x hx
+    obtain ⟨hl,hu⟩ := mem_pick.mp hx
+    have e : (U ⊔ (K ∙ x)) ⊔ L = U ⊔ L := by
+      rw [sup_assoc,sup_eq_right.mpr ((span_singleton_le_iff_mem _ _).mpr hl)]
+    have a := finrank_sup_add_finrank_inf_eq (U ⊔ (K ∙ x)) L
+    rw [e,grow hu] at a
+    have b := finrank_sup_add_finrank_inf_eq U L
+    have c : finrank K ((U ⊔ (K ∙ x)) ⊓ L : Submodule K V) =
+        finrank K (U ⊓ L : Submodule K V) + 1 := by omega
+    unfold q
+    rw [ih,c]
+end Sofic.Flags
+end
+
+/-! ## Sofic.Geometry -/
+
+/-! A context records the spans of the vectors and forms already chosen.
+It need not be orthogonal when used to count common neighbours. -/
+noncomputable section
+namespace Sofic.Flags
+open Module Submodule
+open scoped Classical
+variable {K V : Type*} [Field K] [AddCommGroup V] [Module K V] {d s : ℕ}
+
+abbrev Arr (K V : Type*) [Field K] [AddCommGroup V] [Module K V] (d : ℕ) :=
+  (Fin d → V) × (Fin d → Dual K V)
+abbrev Ctx (K V : Type*) [Field K] [AddCommGroup V] [Module K V] :=
+  Submodule K V × Submodule K (Dual K V)
+def parts (a : Arr K V d) : Ctx K V := (sp K a.1, sp K a.2)
+def inc (B : Ctx K V) (a : Arr K V d) := B ⊔ parts a
+
+def Orth (B : Ctx K V) := B.2 ≤ B.1.dualAnnihilator
+def Valid (B : Ctx K V) (s : ℕ) := Orth B ∧ finrank K B.1 = s ∧ finrank K B.2 = s
+
+def Ext (B : Ctx K V) (a : Arr K V d) :=
+  Ok B.1 B.2.dualCoannihilator a.1 ∧ Ok B.2 (B.1 ⊔ sp K a.1).dualAnnihilator a.2
+
+theorem valid_bot : Valid (⊥ : Ctx K V) 0 := by
+  simp [Valid,Orth]
+
+theorem ext_iff {B : Ctx K V} (h : Orth B) (a : Arr K V d) :
+    Ext B a ↔ Orth (inc B a) ∧ Free B.1 a.1 ∧ Free B.2 a.2 := by
+  change _ ↔ B.2 ⊔ sp K a.2 ≤ (B.1 ⊔ sp K a.1).dualAnnihilator ∧ _
+  rw [sup_le_iff,le_dualAnnihilator_iff_le_dualCoannihilator,sup_le_iff]
+  have e := le_dualAnnihilator_iff_le_dualCoannihilator.mp h
+  unfold Ext Ok
+  tauto
+
+theorem valid_inc {B : Ctx K V} {a : Arr K V d} (h : Valid B s) (ha : Ext B a) :
+    Valid (inc B a) (s+d) := by
+  obtain ⟨o,f,g⟩ := (ext_iff h.1 a).mp ha
+  exact ⟨o,f.trans (congrArg (· + d) h.2.1),g.trans (congrArg (· + d) h.2.2)⟩
+
+theorem inc_comm (B : Ctx K V) (a b : Arr K V d) :
+    inc (inc B a) b = inc (inc B b) a := by
+  unfold inc; rw [sup_assoc,sup_comm (parts a),← sup_assoc]
+
+variable [FiniteDimensional K V]
+
+theorem free_mono {U W : Submodule K V} {v : Fin d → V} (u : U ≤ W)
+    (h : Free W v) : Free U v := by
+  have t := finrank_sup_add_finrank_inf_eq W (U ⊔ sp K v)
+  rw [← sup_assoc,sup_eq_left.mpr u] at t
+  have a := finrank_mono (show U ≤ W ⊓ (U ⊔ sp K v) from le_inf u le_sup_left)
+  unfold Free at *
+  have b := grow_le U v
+  omega
+
+theorem ext_mono {B C : Ctx K V} {a : Arr K V d} (u : B ≤ C) (h : Ext C a) : Ext B a :=
+  ⟨⟨h.1.1.trans (dualCoannihilator_anti u.2),free_mono u.1 h.1.2⟩,
+   ⟨h.2.1.trans (dualAnnihilator_anti (sup_le_sup u.1 le_rfl)),free_mono u.2 h.2.2⟩⟩
+
+theorem free_swap {U : Submodule K V} {a b : Fin d → V} (fa : Free U a)
+    (fb : Free (U ⊔ sp K a) b) : Free (U ⊔ sp K b) a := by
+  have f := free_mono (show U ≤ U ⊔ sp K a from le_sup_left) fb
+  unfold Free at *
+  rw [sup_assoc,sup_comm (sp K b),← sup_assoc,fb,fa,f]
+
+theorem swap {B : Ctx K V} {a b : Arr K V d} (o : Orth B)
+    (ha : Ext B a) (hb : Ext (inc B a) b) : Ext (inc B b) a := by
+  obtain ⟨oa,fa,ga⟩ := (ext_iff o a).mp ha
+  obtain ⟨ob,fb,gb⟩ := (ext_iff oa b).mp hb
+  have e := ((ext_iff o b).mp (ext_mono le_sup_left hb)).1
+  rw [ext_iff e,← inc_comm]
+  exact ⟨ob,free_swap fa fb,free_swap ga gb⟩
+
+theorem two_dim
+      (U : Submodule K V) (x y : Fin d → V) (k : finrank K U = s) :
+      finrank K ((U ⊔ sp K x) ⊔ sp K y : Submodule K V) ≤ s+2*d := by
+    have q := grow_le U x
+    have r := grow_le (U ⊔ sp K x) y
+    omega
+
+theorem join_dim {B : Ctx K V} (h : Valid B s) (a b : Arr K V d) :
+    finrank K (inc (inc B a) b).1 ≤ s+2*d ∧ finrank K (inc (inc B a) b).2 ≤ s+2*d := by
+  exact ⟨two_dim B.1 a.1 b.1 h.2.1,two_dim B.2 a.2 b.2 h.2.2⟩
+end Sofic.Flags
+end
+
+/-! ## Sofic.FrameBounds -/
+
+noncomputable section
+namespace Sofic.Flags
+
+def cnt (q r e d : ℕ) : ℝ := choices q r e d
+
+theorem upper_cnt (q r e d : ℕ) : cnt q r e d ≤ ((q:ℝ)^r)^d := by
+  induction d generalizing e with
+  | zero => simp [cnt,choices]
+  | succ d ih =>
+    rw [cnt,choices,Nat.cast_mul,pow_succ ((q:ℝ)^r),mul_comm _ ((q:ℝ)^r)]
+    apply mul_le_mul _ (ih (e+1)) (Nat.cast_nonneg _) (by positivity)
+    exact_mod_cast Nat.sub_le (q^r) (q^e)
+
+theorem loss (q r e d : ℕ) (hq : 1 < (q:ℝ)) :
+    ((q:ℝ)-1)*(((q:ℝ)^r)^d - cnt q r e d) * (q:ℝ)^r ≤
+      (q:ℝ)^e*((q:ℝ)^d-1)*((q:ℝ)^r)^d := by
+  induction d generalizing e with
+  | zero => simp [cnt,choices]
+  | succ d ih =>
+    have step : (q:ℝ)^r * cnt q r (e+1) d - (q:ℝ)^e * ((q:ℝ)^r)^d ≤
+        cnt q r e (d+1) := by
+      have g : (q:ℝ)^r - (q:ℝ)^e ≤ ↑(q^r - q^e : ℕ) := by
+        rw [sub_le_iff_le_add, ← Nat.cast_pow,← Nat.cast_pow,← Nat.cast_add]
+        exact_mod_cast (show q^r ≤ q^r - q^e + q^e by omega)
+      have a := mul_le_mul_of_nonneg_right g (show 0 ≤ cnt q r (e+1) d from Nat.cast_nonneg _)
+      have b := mul_le_mul_of_nonneg_left (upper_cnt q r (e+1) d) (show 0 ≤ (q:ℝ)^e by positivity)
+      conv_rhs => unfold cnt; rw [choices,Nat.cast_mul]
+      change _ ≤ _ * cnt q r (e+1) d
+      linarith only [a,b]
+    have a := mul_le_mul_of_nonneg_left step
+      (show 0 ≤ ((q:ℝ)-1)*(q:ℝ)^r by have := sub_nonneg.mpr hq.le; positivity)
+    have b := mul_le_mul_of_nonneg_right (ih (e+1)) (show 0 ≤ (q:ℝ)^r by positivity)
+    rw [pow_succ (q:ℝ) e] at b
+    rw [pow_succ ((q:ℝ)^r),pow_succ (q:ℝ) d]
+    linarith only [a,b]
+
+def keep : ℝ := 1048574/1048575
+def rate : ℝ := 1-2/1048575
+
+theorem keep_pos : 0 < keep := by norm_num [keep]
+theorem rate_pos : 0 < rate := by norm_num [rate]
+
+theorem lower_cnt (q r e d : ℕ) (hq : q = 2^20) (he : e+d ≤ r) :
+    keep * ((q:ℝ)^r)^d ≤ cnt q r e d := by
+  have eq : (q:ℝ) = 1048576 := by exact_mod_cast (show q = 1048576 by omega)
+  have h : 1 < (q:ℝ) := by rw [eq]; norm_num
+  have k : (q:ℝ)^e * ((q:ℝ)^d - 1) ≤ (q:ℝ)^r := by
+    rw [mul_sub,mul_one,← pow_add]
+    exact (sub_le_self _ (by positivity)).trans (pow_le_pow_right₀ h.le he)
+  have b := (loss q r e d h).trans (mul_le_mul_of_nonneg_right k (by positivity))
+  rw [mul_comm ((q:ℝ)^r) (((q:ℝ)^r)^d)] at b
+  have hh := le_of_mul_le_mul_right b (show 0 < (q:ℝ)^r by positivity)
+  have e' : (q:ℝ)-1 = 1048575 := by rw [eq]; norm_num
+  rw [e'] at hh
+  unfold keep
+  linarith only [hh]
+
+def vol (q m s d : ℕ) : ℝ := ((q:ℝ)^(m-s))^d * ((q:ℝ)^(m-s-d))^d
+def number (q m s d : ℕ) := choices q (m-s) s d * choices q (m-s-d) s d
+
+theorem upper_num (q m s d : ℕ) : (number q m s d : ℝ) ≤ vol q m s d := by
+  rw [number,Nat.cast_mul]
+  exact mul_le_mul (upper_cnt _ _ _ _) (upper_cnt _ _ _ _) (by positivity) (by positivity)
+
+theorem lower_product {q m s d r r' e e' : ℕ} (hq : q = 2^20) (dim : 2*s+2*d ≤ m)
+    (a : m-s ≤ r) (b : m-s-d ≤ r') (c : e ≤ s) (f : e' ≤ s) :
+    rate * vol q m s d ≤ cnt q r e d * cnt q r' e' d := by
+  have q1 : 1 ≤ (q:ℝ) := by exact_mod_cast (show 1 ≤ q by omega)
+  have h (x y z : ℕ) (le : x ≤ y) (ok : z+d ≤ y) :
+      keep * ((q:ℝ)^x)^d ≤ cnt q y z d :=
+    (mul_le_mul_of_nonneg_left (pow_le_pow_left₀ (by positivity)
+      (pow_le_pow_right₀ q1 le) d) keep_pos.le).trans (lower_cnt _ _ _ _ hq ok)
+  have u := h _ _ e a (by omega)
+  have v := h _ _ e' b (by omega)
+  have t := mul_le_mul u v (mul_nonneg keep_pos.le (by positivity)) (show 0 ≤ cnt q r e d from Nat.cast_nonneg _)
+  apply le_trans _ t
+  rw [vol,mul_mul_mul_comm keep]
+  exact mul_le_mul_of_nonneg_right (by norm_num [rate,keep]) (by positivity)
+
+theorem vol_eq (q m s d : ℕ) (h : s+3*d ≤ m) :
+    vol q m s d * vol q m (s+2*d) d = vol q m (s+d) d ^ 2 := by
+  simp only [vol,← pow_add,← pow_mul]
+  congr 1
+  have a : (m-s+(m-s-d)) + (m-(s+2*d)+(m-(s+2*d)-d)) =
+      (m-(s+d)+(m-(s+d)-d))*2 := by omega
+  simp only [← Nat.add_mul,a]
+  ring
+
+end Sofic.Flags
+end
+
+/-! ## Sofic.Counts -/
+
+/-! Exact extension counts and uniform lower bounds, including incompatible contexts. -/
+noncomputable section
+namespace Sofic.Flags
+open Module Submodule
+open scoped Classical
+variable {K V : Type*} [Field K] [AddCommGroup V] [Module K V] {d s : ℕ}
+variable [FiniteDimensional K V] [Fintype K] [Fintype V] [Fintype (Dual K V)]
+
+def blocks (B : Ctx K V) (d : ℕ) := pick (Ext (d := d) B)
+
+omit [FiniteDimensional K V] [Fintype K] in
+@[simp] theorem mem_blocks {a : Arr K V d} {B : Ctx K V} : a ∈ blocks B d ↔ Ext B a :=
+  mem_pick
+
+theorem count_exact (B : Ctx K V) (d : ℕ) :
+    (blocks B d).card =
+      choices (Fintype.card K) (finrank K V - finrank K B.2)
+        (finrank K (B.1 ⊓ B.2.dualCoannihilator : Submodule K V)) d *
+      choices (Fintype.card K) (finrank K V - finrank K B.1 - d)
+        (finrank K (B.2 ⊓ B.1.dualAnnihilator : Submodule K (Dual K V))) d := by
+  let p := Ok (d := d) B.1 B.2.dualCoannihilator
+  let f (v : Fin d → V) := Ok (d := d) B.2 (B.1 ⊔ sp K v).dualAnnihilator
+  have r : finrank K V - finrank K B.2 = finrank K B.2.dualCoannihilator := by
+    have := Subspace.finrank_add_finrank_dualCoannihilator_eq B.2
+    omega
+  change (pick (fun z : Arr K V d => p z.1 ∧ f z.1 z.2)).card = _
+  rw [pick_prod p f,r,← card_ok,← smul_eq_mul,← Finset.sum_const]
+  apply Finset.sum_congr rfl
+  intro v hv
+  obtain ⟨hl,hu⟩ := mem_pick.mp hv
+  have i : B.2 ⊓ (B.1 ⊔ sp K v).dualAnnihilator = B.2 ⊓ B.1.dualAnnihilator := by
+    apply le_antisymm (inf_le_inf_left _ (dualAnnihilator_anti le_sup_left))
+    refine le_inf inf_le_left (le_dualAnnihilator_iff_le_dualCoannihilator.mpr (sup_le ?_ ?_))
+    · exact le_dualAnnihilator_iff_le_dualCoannihilator.mp inf_le_right
+    · exact hl.trans (dualCoannihilator_anti inf_le_left)
+  have l : finrank K (B.1 ⊔ sp K v).dualAnnihilator =
+      finrank K V - finrank K B.1 - d := by
+    have := Subspace.finrank_add_finrank_dualAnnihilator_eq (B.1 ⊔ sp K v)
+    unfold Free at hu
+    omega
+  unfold f
+  rw [card_ok,i,l]
+
+theorem count_valid {B : Ctx K V} (h : Valid B s) (d : ℕ) :
+    (blocks B d).card = number (Fintype.card K) (finrank K V) s d := by
+  have r := le_dualAnnihilator_iff_le_dualCoannihilator.mp h.1
+  rw [count_exact,inf_eq_left.mpr r, inf_eq_left.mpr h.1,h.2.1,h.2.2,number]
+
+theorem count_low (B : Ctx K V) (hq : Fintype.card K = 2^20)
+    (dim : 2*s+2*d ≤ finrank K V) (a : finrank K B.1 ≤ s) (b : finrank K B.2 ≤ s) :
+    rate * vol (Fintype.card K) (finrank K V) s d ≤ ((blocks B d).card : ℝ) := by
+  rw [count_exact,Nat.cast_mul]
+  exact lower_product hq dim (Nat.sub_le_sub_left b _)
+    (Nat.sub_le_sub_right (Nat.sub_le_sub_left a _) _) ((finrank_mono inf_le_left).trans a)
+    ((finrank_mono inf_le_left).trans b)
+
+theorem number_pos {q m : ℕ} (hq : q = 2^20) (dim : 2*s+2*d ≤ m) :
+    0 < (number q m s d : ℝ) := by
+  have p : 0 < (q:ℝ) := by exact_mod_cast (show 0 < q by omega)
+  rw [number,Nat.cast_mul]
+  apply lt_of_lt_of_le _ (lower_product hq dim le_rfl le_rfl le_rfl le_rfl)
+  unfold vol
+  exact mul_pos rate_pos (by positivity)
+
+theorem common_low {B : Ctx K V} (h : Valid B s) (hq : Fintype.card K = 2^20)
+    (dim : 2*s+6*d ≤ finrank K V) (a b : Arr K V d) :
+    rate * vol (Fintype.card K) (finrank K V) (s+2*d) d ≤
+    ((blocks (inc B a) d ∩ blocks (inc B b) d).card : ℝ) := by
+  obtain ⟨u,v⟩ := join_dim h a b
+  apply (count_low (inc (inc B a) b) hq (by omega) u v).trans
+  apply Nat.cast_le.mpr
+  apply Finset.card_le_card
+  intro z hz
+  rw [Finset.mem_inter,mem_blocks,mem_blocks]
+  rw [mem_blocks] at hz
+  refine ⟨ext_mono le_sup_left hz,?_⟩
+  rw [inc_comm] at hz
+  exact ext_mono le_sup_left hz
+end Sofic.Flags
+end
+
+/-! ## Sofic.FiniteWalk -/
+
+/-! A random walk on an explicitly specified finite subset. All sums here are
+unnormalized. The two sides of each correlation estimate have the same size. -/
+noncomputable section
+namespace Sofic.Flags
+open scoped Classical
+variable {A : Type*}
+
+structure Regular (S : Finset A) (N : A → Finset A) (k : ℝ) : Prop where
+  pos : 0 < k
+  sub : ∀ a ∈ S, N a ⊆ S
+  deg : ∀ a ∈ S, ((N a).card : ℝ) = k
+  sym : ∀ a ∈ S, ∀ b ∈ S, b ∈ N a ↔ a ∈ N b
+
+variable {S : Finset A} {N : A → Finset A} {k : ℝ}
+
+variable [DecidableEq A]
+
+theorem extend_sum {T : Finset A} (h : T ⊆ S) (f : A → ℝ) :
+    (∑ x ∈ S, if x ∈ T then f x else 0) = ∑ x ∈ T, f x := by
+  rw [← Finset.sum_filter,Finset.filter_mem_eq_inter,Finset.inter_eq_right.mpr h]
+
+theorem sub_sum {T : Finset A} (h : T ⊆ S) (f : A → ℝ) :
+    (∑ x : S, if x.val ∈ T then f x.val else 0) = ∑ x ∈ T, f x := by
+  rw [← extend_sum h f]
+  exact Finset.sum_attach S (fun x => if x ∈ T then f x else 0)
+
+theorem Regular.flip (R : Regular S N k) (f : A → A → ℝ) :
+    ∑ a ∈ S, ∑ b ∈ N a, f a b = ∑ b ∈ S, ∑ a ∈ N b, f a b := by
+  calc
+    _ = ∑ a ∈ S, ∑ b ∈ S, if b ∈ N a then f a b else 0 :=
+      Finset.sum_congr rfl fun a ha => (extend_sum (R.sub _ ha) (f a)).symm
+    _ = _ := by
+      rw [Finset.sum_comm]
+      apply Finset.sum_congr rfl
+      intro b hb
+      rw [← extend_sum (R.sub _ hb) (fun a => f a b)]
+      apply Finset.sum_congr rfl
+      intro a ha
+      simp only [R.sym a ha b hb]
+
+omit [DecidableEq A] in
+theorem Regular.first (R : Regular S N k) (f : A → ℝ) :
+    ∑ a ∈ S, ∑ _ ∈ N a, f a = k * ∑ a ∈ S, f a := by
+  rw [Finset.mul_sum]
+  apply Finset.sum_congr rfl
+  intro a ha
+  rw [Finset.sum_const,nsmul_eq_mul,R.deg a ha]
+
+theorem Regular.second (R : Regular S N k) (f : A → ℝ) :
+    ∑ a ∈ S, ∑ b ∈ N a, f b = k * ∑ b ∈ S, f b := by
+  rw [R.flip (fun _ b => f b),R.first]
+
+theorem Regular.mix (R : Regular S N k) (nonempty : S.Nonempty)
+    (low : ∀ a ∈ S, ∀ b ∈ S, (1-(1/500:ℝ)^2)*k^2 ≤
+      (S.card:ℝ) * ((N a ∩ N b).card:ℝ))
+    (f : A → ℝ) (center : ∑ a ∈ S, f a = 0) :
+    |∑ a ∈ S, ∑ b ∈ N a, f a * f b| ≤ 1/500 * (k * ∑ a ∈ S, f a ^ 2) := by
+  have kp := R.pos
+  have sp : 0 < (S.card : ℝ) := Nat.cast_pos.mpr (Finset.card_pos.mpr nonempty)
+  let P (a b : S) : ℝ := if b.val ∈ N a.val then 1/k else 0
+  have sym (a b : S) : P a b = P b a := by simp only [P,R.sym _ a.property _ b.property]
+  have row (a : S) : ∑ b, P a b = 1 := by
+    change (∑ b : S, if b.val ∈ N a.val then 1/k else 0) = _
+    rw [sub_sum (R.sub _ a.property) (fun _ => 1/k),Finset.sum_const,nsmul_eq_mul,
+      R.deg _ a.property,mul_one_div,div_self kp.ne']
+  let c : ℝ := (1-(1/500:ℝ)^2)/S.card
+  have sqP (a b : S) : square P a b * k^2 = ((N a.val ∩ N b.val).card : ℝ) := by
+    unfold square
+    rw [Finset.sum_mul]
+    have sub : N a.val ∩ N b.val ⊆ S := Finset.inter_subset_left.trans (R.sub _ a.property)
+    calc
+      _ = ∑ x : S, if x.val ∈ N a.val ∩ N b.val then (1:ℝ) else 0 := by
+        apply Finset.sum_congr rfl
+        intro x _
+        rw [sym x b]
+        by_cases h : x.val ∈ N a.val <;> by_cases j : x.val ∈ N b.val <;>
+          simp [P,h,j]
+        field_simp
+      _ = _ := by rw [sub_sum sub (fun _ => 1)]; simp
+  have lo (a b : S) : c ≤ square P a b := by
+    apply (mul_le_mul_iff_left₀ (sq_pos_of_pos kp)).mp
+    rw [sqP,show c*k^2 = (1-(1/500:ℝ)^2)*k^2 / S.card by unfold c; ring]
+    rw [div_le_iff₀ sp,mul_comm _ (S.card:ℝ)]
+    exact low _ a.property _ b.property
+  have mass : 1 - Fintype.card S * c ≤ (1/500:ℝ)^2 := by
+    rw [Fintype.card_coe,show (S.card:ℝ)*c = 1-(1/500:ℝ)^2 from mul_div_cancel₀ _ sp.ne']
+    linarith
+  have h := walk_bound P sym row c lo mass (fun a => f a.val)
+    ((Finset.sum_attach S f).trans center)
+  have e : (∑ a : S, f a.val * walk P (fun b => f b.val) a) * k =
+      ∑ a ∈ S, ∑ b ∈ N a, f a * f b := by
+    rw [Finset.sum_mul,← Finset.sum_attach S (fun a => ∑ b ∈ N a, f a * f b)]
+    apply Finset.sum_congr rfl
+    intro a _
+    rw [walk,Finset.mul_sum,Finset.sum_mul,← sub_sum (R.sub _ a.property)
+      (fun b => f a.val * f b)]
+    apply Finset.sum_congr rfl
+    intro b _
+    by_cases v : b.val ∈ N a.val <;> simp [P,v]
+    field_simp
+  rw [← e,abs_mul,abs_of_pos kp]
+  have z : (∑ a : S, f a.val ^ 2) = ∑ a ∈ S, f a ^ 2 := Finset.sum_attach S (fun a => f a ^ 2)
+  rw [z] at h
+  exact (mul_le_mul_of_nonneg_right h kp.le).trans_eq (by ring)
+
+def GoodWalk (S : Finset A) (N : A → Finset A) (k : ℝ) :=
+  ∀ f : A → ℝ, (∑ a ∈ S, f a) = 0 →
+    |∑ a ∈ S, ∑ b ∈ N a, f a * f b| ≤ 1/500 * (k * ∑ a ∈ S, f a ^ 2)
+
+theorem Regular.uncenter (R : Regular S N k) (h : GoodWalk S N k) (f : A → ℝ)
+    (m : ℝ) (mean : ∑ a ∈ S, f a = S.card * m) :
+    ∑ a ∈ S, ∑ b ∈ N a, f a * f b ≤
+      k * ((S.card:ℝ) * m^2) + 1/500 * (k * ∑ a ∈ S, f a ^ 2) := by
+  have z : ∑ a ∈ S, (f a-m) = 0 := by
+    rw [Finset.sum_sub_distrib,Finset.sum_const,nsmul_eq_mul,mean,sub_self]
+  have u := (abs_le.mp (h _ z)).2
+  have e (x y : ℝ) : (x-m)*(y-m) = x*y - m*x - m*y + m^2 := by ring
+  have l (g : A → ℝ) : ∑ a ∈ S, ∑ _ ∈ N a, g a = k * ∑ a ∈ S, g a := R.first g
+  simp only [e,Finset.sum_add_distrib,Finset.sum_sub_distrib] at u
+  rw [l (fun a => m*f a),R.second (fun a => m*f a),l (fun _ => m^2),
+    Finset.sum_const,nsmul_eq_mul,← Finset.mul_sum,mean] at u
+  have v : ∑ a ∈ S, (f a-m)^2 = (∑ a ∈ S, f a^2) - S.card*m^2 := by
+    simp only [sub_sq,Finset.sum_add_distrib,Finset.sum_sub_distrib,Finset.sum_const,
+      nsmul_eq_mul,← Finset.sum_mul,← Finset.mul_sum,mean]
+    ring
+  rw [v] at u
+  have kp := R.pos
+  linarith only [u,show 0 ≤ k * (S.card:ℝ) * m^2 by positivity]
+end Sofic.Flags
+end
+
+/-! ## Sofic.LemmaFive -/
+
+/-! Regularity, the two-step minorization and the walk estimate, both for
+the original flags and after fixing an arbitrary compatible prefix. -/
+noncomputable section
+namespace Sofic.Flags
+open Module
+open scoped Classical
+variable {K V : Type*} [Field K] [AddCommGroup V] [Module K V]
+  [FiniteDimensional K V] [Fintype K] [Fintype V] [Fintype (Dual K V)]
+  {B : Ctx K V} {s d : ℕ}
+
+abbrev size (K V : Type*) [Field K] [AddCommGroup V] [Module K V] [Fintype K]
+    (s d : ℕ) : ℝ := number (Fintype.card K) (finrank K V) s d
+
+omit [FiniteDimensional K V] [Fintype K] in
+def next (B : Ctx K V) (a : Arr K V d) := blocks (inc B a) d
+
+theorem blocks_pos (h : Valid B s) (hq : Fintype.card K = 2^20)
+    (dim : 2*s+2*d ≤ finrank K V) : (blocks B d).Nonempty := by
+  rw [Finset.card_pos.symm,count_valid h]
+  exact_mod_cast number_pos hq dim
+
+theorem regular (h : Valid B s) (hq : Fintype.card K = 2^20)
+    (dim : 2*s+4*d ≤ finrank K V) :
+    Regular (blocks B d) (next B) (size K V (s+d) d) where
+  pos := number_pos hq (by omega)
+  sub a _ b hb := mem_blocks.mpr (ext_mono le_sup_left (mem_blocks.mp hb))
+  deg a ha := by unfold next; rw [count_valid (valid_inc h (mem_blocks.mp ha))]
+  sym a ha b hb := by
+    unfold next
+    simp only [mem_blocks] at *
+    exact ⟨swap h.1 ha,swap h.1 hb⟩
+
+theorem minorize (h : Valid B s) (hq : Fintype.card K = 2^20)
+    (dim : 2*s+6*d ≤ finrank K V) (a b : Arr K V d) :
+    (1-(1/500:ℝ)^2) * size K V (s+d) d ^ 2 ≤
+      ((blocks B d).card:ℝ) * ((next B a ∩ next B b).card:ℝ) := by
+  have H := count_low B hq (show 2*s+2*d ≤ finrank K V by omega) h.2.1.le h.2.2.le
+  have J := common_low h hq dim a b
+  have p := rate_pos
+  refine le_trans ?_ (mul_le_mul H J (by unfold vol; positivity) (by positivity))
+  rw [mul_mul_mul_comm rate,vol_eq _ _ _ _ (by omega)]
+  apply mul_le_mul (by norm_num [rate]) _ (sq_nonneg _) (by positivity)
+  exact pow_le_pow_left₀ (Nat.cast_nonneg _) (upper_num _ _ _ _) 2
+
+theorem walk_after (h : Valid B s) (hq : Fintype.card K = 2^20)
+    (dim : 2*s+6*d ≤ finrank K V) :
+    GoodWalk (blocks B d) (next B) (size K V (s+d) d) :=
+  (regular h hq (by omega)).mix (blocks_pos h hq (by omega))
+    (fun a _ b _ => minorize h hq dim a b)
+
+/-- Lemma 5 in sums over ordered compatible pairs. The two marginal identities
+are the fields first and second of the returned regularity assertion. -/
+theorem lemma5 (hq : Fintype.card K = 2^20) (dim : 6*d ≤ finrank K V) :
+    (blocks (⊥ : Ctx K V) d).Nonempty ∧
+    Regular (blocks (⊥ : Ctx K V) d) (next ⊥) (size K V d d) ∧
+    GoodWalk (blocks (⊥ : Ctx K V) d) (next ⊥) (size K V d d) := by
+  have h := valid_bot (K := K) (V := V)
+  refine ⟨blocks_pos h hq (by omega),?_,?_⟩
+  · simpa only [zero_add] using regular h hq (d := d) (by omega)
+  · simpa only [zero_add] using walk_after h hq (d := d) (by omega)
+
+end Sofic.Flags
+end
+
+/-! ## Sofic.Changes -/
+
+/-! Changes of variables on compatible ordered pairs. -/
+noncomputable section
+namespace Sofic.Flags
+open Module Submodule
+open scoped Classical
+
+variable {A C : Type*}
+
+theorem reindex_self (S : Finset A) (f : A → A)
+    (into : ∀ a ∈ S, f a ∈ S) (inj : Function.Injective f) (g : A → ℝ) :
+    ∑ a ∈ S, g (f a) = ∑ a ∈ S, g a := by
+  have e : S.image f = S := Finset.eq_of_subset_of_card_le
+    (Finset.image_subset_iff.mpr into) (Finset.card_image_of_injective S inj).ge
+  exact (Finset.sum_image (f := g) (s := S) inj.injOn).symm.trans (by rw [e])
+
+def links [Fintype C] (S : Finset A) (N : A → Finset C) :=
+  (S ×ˢ Finset.univ).filter (fun z => z.2 ∈ N z.1)
+
+@[simp] theorem mem_links [Fintype C] {S : Finset A} {N : A → Finset C} {a : A} {b : C} :
+    (a,b) ∈ links S N ↔ a ∈ S ∧ b ∈ N a := by simp [links]
+
+theorem sum_links [Fintype C] (S : Finset A) (N : A → Finset C) (f : A × C → ℝ) :
+    ∑ z ∈ links S N, f z = ∑ a ∈ S, ∑ b ∈ N a, f (a,b) := by
+  rw [links,Finset.sum_filter,Finset.sum_product]
+  apply Finset.sum_congr rfl
+  intro a _
+  exact extend_sum (Finset.subset_univ (N a)) (fun b => f (a,b))
+
+variable {K V : Type*} [Field K] [AddCommGroup V] [Module K V]
+  {B : Ctx K V} {s d : ℕ} {a b : Arr K V d}
+
+theorem inside {C : Ctx K V} : parts a ≤ C ↔
+    (∀ i, a.1 i ∈ C.1) ∧ (∀ i, a.2 i ∈ C.2) :=
+  and_congr (sp_le _) (sp_le _)
+
+theorem inside_add {C : Ctx K V} (ha : parts a ≤ C) (hb : parts b ≤ C) :
+    parts (a+b) ≤ C := by
+  rw [inside] at *
+  exact ⟨fun i => C.1.add_mem (ha.1 i) (hb.1 i),fun i => C.2.add_mem (ha.2 i) (hb.2 i)⟩
+
+theorem inside_sub {C : Ctx K V} (ha : parts a ≤ C) (hb : parts b ≤ C) :
+    parts (a-b) ≤ C := by
+  rw [inside] at *
+  exact ⟨fun i => C.1.sub_mem (ha.1 i) (hb.1 i),fun i => C.2.sub_mem (ha.2 i) (hb.2 i)⟩
+
+theorem inside_smul {C : Ctx K V} (t : K) (ha : parts a ≤ C) :
+    parts (t • a) ≤ C := by
+  rw [inside] at *
+  exact ⟨fun i => C.1.smul_mem t (ha.1 i),fun i => C.2.smul_mem t (ha.2 i)⟩
+
+theorem shear_context (B : Ctx K V) (a b : Arr K V d) (t : K) :
+    inc (inc B (a+t • b)) b = inc (inc B a) b := by
+  unfold inc
+  apply le_antisymm
+  · exact sup_le (sup_le (le_sup_left.trans le_sup_left)
+      (inside_add (le_sup_right.trans le_sup_left) (inside_smul t le_sup_right))) le_sup_right
+  · have x : parts (a+t • b) ≤ B ⊔ parts (a+t • b) ⊔ parts b := le_sup_right.trans le_sup_left
+    have y := inside_sub x (inside_smul t (show parts b ≤ B ⊔ parts (a+t • b) ⊔ parts b from le_sup_right))
+    rw [add_sub_cancel_right] at y
+    exact sup_le (sup_le (le_sup_left.trans le_sup_left) y) le_sup_right
+
+theorem scale_context (B : Ctx K V) (a b : Arr K V d) {t : K} (h : t ≠ 0) :
+    inc (inc B a) (t • b) = inc (inc B a) b := by
+  unfold inc
+  apply le_antisymm (sup_le le_sup_left (inside_smul _ le_sup_right))
+  have x := inside_smul t⁻¹ (show parts (t • b) ≤ B ⊔ parts a ⊔ parts (t • b) from le_sup_right)
+  rw [inv_smul_smul₀ h] at x
+  exact sup_le le_sup_left x
+
+theorem double_context (B : Ctx K V) (a b : Arr K V d) {t u : K} (h : t ≠ u) :
+    inc (inc B (a+t • b)) (a+u • b) = inc (inc B a) b := by
+  have e : a+u • b = ((u-t) • b) + (1:K) • (a+t • b) := by
+    rw [one_smul,_root_.sub_smul u t b]; abel
+  rw [e,inc_comm,shear_context,inc_comm,scale_context _ _ _ (sub_ne_zero.mpr h.symm),shear_context]
+
+variable [FiniteDimensional K V]
+
+omit [FiniteDimensional K V] in
+theorem restrict_orth {C : Ctx K V} (h : B ≤ C) (e : Orth C) : Orth B :=
+  h.2.trans (e.trans (dualAnnihilator_anti h.1))
+
+omit [FiniteDimensional K V] in
+theorem ext_back (v : Valid B s) (h : Valid (inc B a) (s+d)) : Ext B a := by
+  rw [ext_iff v.1]
+  exact ⟨h.1,h.2.1.trans (congrArg (· + d) v.2.1.symm),h.2.2.trans (congrArg (· + d) v.2.2.symm)⟩
+
+theorem pair_iff (v : Valid B s) :
+    Ext B a ∧ Ext (inc B a) b ↔ Valid (inc (inc B a) b) (s+d+d) := by
+  constructor
+  · exact fun h => valid_inc (valid_inc v h.1) h.2
+  · intro h
+    have u : Valid (inc B a) (s+d) := by
+      refine ⟨restrict_orth le_sup_left h.1,?_,?_⟩
+      · have x := grow_le B.1 a.1
+        have y := grow_le (inc B a).1 b.1
+        change finrank K (inc B a).1 ≤ finrank K B.1 + d at x
+        change finrank K (inc (inc B a) b).1 ≤ finrank K (inc B a).1 + d at y
+        have := v.2.1
+        have := h.2.1
+        omega
+      · have x := grow_le B.2 a.2
+        have y := grow_le (inc B a).2 b.2
+        change finrank K (inc B a).2 ≤ finrank K B.2 + d at x
+        change finrank K (inc (inc B a) b).2 ≤ finrank K (inc B a).2 + d at y
+        have := v.2.2
+        have := h.2.2
+        omega
+    exact ⟨ext_back v u,ext_back u h⟩
+
+variable [Fintype V] [Fintype (Dual K V)]
+omit [FiniteDimensional K V] in
+def edges (B : Ctx K V) (d : ℕ) := links (blocks B d) (next B)
+theorem edge_iff (v : Valid B s) : (a,b) ∈ edges B d ↔ Valid (inc (inc B a) b) (s+d+d) := by
+  rw [edges,mem_links,next,mem_blocks,mem_blocks,pair_iff v]
+
+theorem shear_sum_eq (v : Valid B s) (t : K) (f : Arr K V d → Arr K V d → ℝ) :
+    ∑ a ∈ blocks B d, ∑ b ∈ next B a, f (a+t • b) b =
+      ∑ a ∈ blocks B d, ∑ b ∈ next B a, f a b := by
+  have H := reindex_self (edges B d) (fun z => (z.1+t • z.2,z.2)) (by
+    rintro ⟨a,b⟩ hab
+    rw [edge_iff v,shear_context]
+    exact (edge_iff v).mp hab) (by
+    rintro ⟨a,b⟩ ⟨c,e⟩ h
+    simp only [Prod.mk.injEq] at h
+    obtain ⟨h,rfl⟩ := h
+    rw [add_right_cancel h]) (fun z => f z.1 z.2)
+  simpa only [edges,sum_links] using H
+
+theorem double_sum_eq (v : Valid B s) {t u : K} (e : t ≠ u)
+    (f : Arr K V d → Arr K V d → ℝ) :
+    ∑ a ∈ blocks B d, ∑ b ∈ next B a, f (a+t • b) (a+u • b) =
+      ∑ a ∈ blocks B d, ∑ b ∈ next B a, f a b := by
+  have H := reindex_self (edges B d) (fun z => (z.1+t • z.2,z.1+u • z.2)) (by
+    rintro ⟨a,b⟩ hab
+    rw [edge_iff v,double_context _ _ _ e]
+    exact (edge_iff v).mp hab) (by
+    rintro ⟨a,b⟩ ⟨c,w⟩ h
+    simp only [Prod.mk.injEq] at h
+    have m : (t-u) • b = (t-u) • w := by
+      rw [_root_.sub_smul t u b,_root_.sub_smul t u w,← add_sub_add_left_eq_sub (t • b) (u • b) a,h.1,h.2,
+        add_sub_add_left_eq_sub]
+    have n := congrArg (fun z : Arr K V d => (t-u)⁻¹ • z) m
+    simp only [inv_smul_smul₀ (sub_ne_zero.mpr e)] at n
+    subst w
+    rw [add_right_cancel h.1]) (fun z => f z.1 z.2)
+  simpa only [edges,sum_links] using H
+end Sofic.Flags
+end
+
+/-! ## Sofic.Conditional -/
+
+/-! Conditional expectations in the graph of compatible pairs after a fixed prefix.
+The second neighbour set depends on both earlier vertices. -/
+noncomputable section
+namespace Sofic.Flags
+open scoped Classical
+variable {A : Type*} [Fintype A]
+def trials (S : Finset A) (N : A → Finset A) (M : A → A → Finset A) :=
+  links (links S N) (fun z => M z.1 z.2)
+
+variable {S : Finset A} {N : A → Finset A} {M : A → A → Finset A} {k l : ℝ}
+
+@[simp] theorem mem_trials {a b c : A} :
+    ((a,b),c) ∈ trials S N M ↔ (a ∈ S ∧ b ∈ N a) ∧ c ∈ M a b := by simp [trials]
+
+abbrev leftV (z : ↥(trials S N M)) : A := z.val.1.1
+abbrev midV (z : ↥(trials S N M)) : A := z.val.1.2
+abbrev endV (z : ↥(trials S N M)) : A := z.val.2
+
+def lawSum (S : Finset A) (N : A → Finset A) (M : A → A → Finset A)
+    (F : A → A → A → ℝ) :=
+  avg (fun _ : ↥(trials S N M) => 1) (fun z => F (leftV z) (midV z) (endV z))
+
+theorem law_sum (F : A → A → A → ℝ) :
+    lawSum S N M F = ∑ a ∈ S, ∑ b ∈ N a, ∑ c ∈ M a b, F a b c := by
+  let f (z : (A × A) × A) := F z.1.1 z.1.2 z.2
+  simp only [lawSum,avg,one_mul]
+  change ∑ z : ↥(trials S N M), f z.val = _
+  rw [show (∑ z : ↥(trials S N M), f z.val) = ∑ z ∈ trials S N M, f z from
+    Finset.sum_attach _ f,trials,sum_links,sum_links]
+
+theorem marginal (reg : ∀ a ∈ S, Regular (N a) (M a) l)
+    (F : A → A → ℝ) :
+    lawSum S N M (fun a b _ => F a b) = l * ∑ a ∈ S, ∑ b ∈ N a, F a b := by
+  rw [law_sum,Finset.mul_sum]
+  exact Finset.sum_congr rfl fun a ha => (reg a ha).first (F a)
+
+theorem average_bound (R : Regular S N k) (reg : ∀ a ∈ S, Regular (N a) (M a) l)
+    (mix : ∀ a ∈ S, GoodWalk (N a) (M a) l)
+    (F : A → A → ℝ) (H : A → ℝ) (h : ∀ a ∈ S, ∑ b ∈ N a, F a b = k * H a) :
+    lawSum S N M (fun a b c => F a b * F a c) ≤
+      lawSum S N M (fun a _ _ => H a^2) + 1/500 * lawSum S N M (fun a b _ => F a b^2) := by
+  rw [law_sum,marginal reg,marginal reg,Finset.mul_sum,Finset.mul_sum,Finset.mul_sum,
+    ← Finset.sum_add_distrib]
+  apply Finset.sum_le_sum
+  intro a ha
+  have b := (reg a ha).uncenter (mix a ha) (F a) (H a) (by rw [R.deg a ha,h a ha])
+  rw [Finset.sum_const,nsmul_eq_mul]
+  exact b
+
+omit [Fintype A] in
+theorem moment (R : Regular S N k) (F : A → A → ℝ) (H : A → ℝ)
+    (h : ∀ a ∈ S, ∑ b ∈ N a, F a b = k * H a) :
+    ∑ a ∈ S, ∑ b ∈ N a, F a b * H a = ∑ a ∈ S, ∑ _ ∈ N a, H a^2 := by
+  apply Finset.sum_congr rfl
+  intro a ha
+  rw [← Finset.sum_mul,h a ha,Finset.sum_const,nsmul_eq_mul,R.deg a ha]
+  ring
+
+theorem center_left (R : Regular S N k) (reg : ∀ a ∈ S, Regular (N a) (M a) l)
+    (lp : 0 < l) (F : A → A → ℝ) (H : A → ℝ)
+    (h : ∀ a ∈ S, ∑ b ∈ N a, F a b = k * H a)
+    (z : lawSum S N M (fun a b _ => F a b) = 0) : ∑ a ∈ S, H a = 0 := by
+  rw [marginal reg,Finset.sum_congr (s₁ := S) rfl h,← Finset.mul_sum] at z
+  exact (mul_eq_zero.mp ((mul_eq_zero.mp z).resolve_left lp.ne')).resolve_left R.pos.ne'
+
+end Sofic.Flags
+end
+
+/-! ## Sofic.LemmaSix -/
+
+/-! Lemma 6. The uniform sums below can be divided by the common,
+strictly positive number of ordered compatible triples. -/
+noncomputable section
+namespace Sofic.Flags
+open Module
+open scoped Classical
+variable {K V : Type*} [Field K] [AddCommGroup V] [Module K V]
+  [FiniteDimensional K V] [Fintype K] [Fintype V] [Fintype (Dual K V)]
+  {B : Ctx K V} {s d : ℕ}
+
+omit [FiniteDimensional K V] [Fintype K] in
+abbrev later (B : Ctx K V) (a : Arr K V d) := next (inc B a) (d := d)
+
+omit [FiniteDimensional K V] [Fintype K] in
+abbrev triples (K V : Type*) [Field K] [AddCommGroup V] [Module K V]
+    [Fintype V] [Fintype (Dual K V)] (d : ℕ) :=
+  trials (blocks (⊥ : Ctx K V) d) (next ⊥) (later ⊥)
+
+theorem trials_nonempty (v : Valid B s) (hq : Fintype.card K = 2^20)
+    (dim : 2*s+6*d ≤ finrank K V) :
+    (trials (blocks B d) (next B) (later B)).Nonempty := by
+  obtain ⟨a,ha⟩ := blocks_pos v hq (d := d) (by omega)
+  have va := valid_inc v (mem_blocks.mp ha)
+  obtain ⟨b,hb⟩ := blocks_pos va hq (d := d) (by omega)
+  have vb := valid_inc va (mem_blocks.mp hb)
+  obtain ⟨c,hc⟩ := blocks_pos vb hq (d := d) (by omega)
+  exact ⟨((a,b),c),mem_trials.mpr ⟨⟨ha,hb⟩,hc⟩⟩
+
+set_option maxHeartbeats 800000 in
+theorem plane_after (v : Valid B s) (hq : Fintype.card K = 2^20)
+    (dim : 2*s+8*d ≤ finrank K V) (F : Arr K V d → Arr K V d → ℝ)
+    (shear : ∀ a ∈ blocks B d, ∀ b ∈ next B a, ∀ t : K, F (a+t • b) b = F a b)
+    (zero : lawSum (blocks B d) (next B) (later B) (fun a b _ => F a b) = 0) :
+    lawSum (blocks B d) (next B) (later B) (fun a b c => F a b * F a c) ≤
+    1/100 * lawSum (blocks B d) (next B) (later B) (fun a b _ => F a b ^ 2) := by
+  let S := blocks B d
+  let N := next B (d := d)
+  let M := later B (d := d)
+  let k := size K V (s+d) d
+  let l := size K V (s+d+d) d
+  have R : Regular S N k := regular v hq (by omega)
+  have lp : 0 < l := number_pos hq (by omega)
+  have reg (a) (ha : a ∈ S) : Regular (N a) (M a) l :=
+    regular (valid_inc v (mem_blocks.mp ha)) hq (by omega)
+  have mix (a) (ha : a ∈ S) : GoodWalk (N a) (M a) l :=
+    walk_after (valid_inc v (mem_blocks.mp ha)) hq (by omega)
+  let H (a : Arr K V d) := (∑ b ∈ N a, F a b) / k
+  have mean (a) (_ : a ∈ S) : ∑ b ∈ N a, F a b = k * H a :=
+    (mul_div_cancel₀ _ R.pos.ne').symm
+  have centered := center_left R reg lp F H mean zero
+  have W := walk_after v hq (d := d) (by omega) H centered
+  obtain ⟨t⟩ := Function.Embedding.nonempty_of_card_le
+    (show Fintype.card (Fin 500) ≤ Fintype.card K by rw [Fintype.card_fin,hq]; norm_num)
+  refine shear_bound (p := fun _ : ↥(trials S N M) => 1) (fun _ => zero_le_one)
+    (fun z => F (leftV z) (midV z)) (fun z => F (leftV z) (endV z))
+    (fun z => H (leftV z)) (fun i z => H (leftV z + t i • midV z))
+    (average_bound R reg mix F H mean) ?_ ?_ ?_
+  · intro j
+    change lawSum S N M (fun a b _ => F a b * H (a+t j • b)) =
+      lawSum S N M (fun a _ _ => H a^2)
+    rw [marginal reg,marginal reg,← moment R F H mean,
+      ← shear_sum_eq v (t j) (fun a b => F a b * H a)]
+    congr 1
+    apply Finset.sum_congr rfl
+    intro a ha
+    apply Finset.sum_congr rfl
+    intro b hb
+    rw [shear a ha b hb]
+  · intro j
+    change lawSum S N M (fun a b _ => H (a+t j • b)^2) =
+      lawSum S N M (fun a _ _ => H a^2)
+    rw [marginal reg,marginal reg,shear_sum_eq v (t j) (fun a _ => H a^2)]
+  · intro i j ij
+    change lawSum S N M (fun a b _ => H (a+t i • b) * H (a+t j • b)) ≤
+      1/500 * lawSum S N M (fun a _ _ => H a^2)
+    rw [marginal reg,marginal reg,double_sum_eq v (t.injective.ne ij) (fun a b => H a * H b),
+      R.first (fun a => H a^2)]
+    exact (mul_le_mul_of_nonneg_left (abs_le.mp W).2 lp.le).trans_eq (by ring)
+
+/-- Uniform ordered triples of pairs of independent d-lists, with all pairings
+zero. Only the values of F on compatible ordered pairs enter this assertion. -/
+theorem lemma6 (hq : Fintype.card K = 2^20) (dim : 8*d ≤ finrank K V)
+    (F : Arr K V d → Arr K V d → ℝ)
+    (shear : ∀ a b, (a,b) ∈ edges (⊥ : Ctx K V) d → ∀ t : K, F (a+t • b) b = F a b)
+    (zero : ∑ z ∈ triples K V d, F z.1.1 z.1.2 = 0) :
+    (∑ z ∈ triples K V d, F z.1.1 z.1.2 * F z.1.1 z.2) ≤
+    1/100 * ∑ z ∈ triples K V d, F z.1.1 z.1.2 ^ 2 := by
+  have h := plane_after valid_bot hq (by omega) F (fun a ha b hb => shear a b (mem_links.mpr ⟨ha,hb⟩))
+  simp only [triples,trials,sum_links] at zero ⊢
+  simp only [law_sum] at h
+  exact h zero
+end Sofic.Flags
+end
+
+/-! ## Sofic.FlagLaw -/
+
+/-! Push forward the uniform law of compatible triples, without requiring the
+parametrization of generators by pairs of flags to be injective. -/
+noncomputable section
+namespace Sofic.Flags
+open Module
+open scoped Classical
+variable {K V : Type*} [Field K] [AddCommGroup V] [Module K V]
+  [FiniteDimensional K V] [Fintype V] [Fintype (Dual K V)]
+  {d : ℕ} {a b c : Arr K V d}
+
+abbrev Sample (K V : Type*) [Field K] [AddCommGroup V] [Module K V] [Fintype V]
+    [Fintype (Dual K V)] (d : ℕ) := ↥(triples K V d)
+
+theorem triple_iff :
+    ((a,b),c) ∈ triples K V d ↔
+      Ext ⊥ a ∧ Valid (inc (inc (inc ⊥ a) b) c) (d+d+d) := by
+  rw [triples,mem_trials,next,later,next,mem_blocks,mem_blocks,mem_blocks,and_assoc]
+  apply and_congr_right
+  intro h
+  have v := valid_inc valid_bot h
+  rw [zero_add] at v
+  exact pair_iff v
+
+theorem swap_triple (h : ((a,b),c) ∈ triples K V d) : ((a,c),b) ∈ triples K V d := by
+  rw [triple_iff] at *
+  rw [inc_comm _ c b]
+  exact h
+
+theorem sum_triple (h : ((a,b),c) ∈ triples K V d) : ((a,b),b+c) ∈ triples K V d := by
+  rw [triple_iff] at *
+  rw [inc_comm _ b (b+c),show b+c=c+(1:K) • b by rw [one_smul,add_comm],shear_context,inc_comm _ c b]
+  exact h
+
+def swapPerm (K V : Type*) [Field K] [AddCommGroup V] [Module K V]
+    [FiniteDimensional K V] [Fintype V] [Fintype (Dual K V)] (d : ℕ) :
+    Equiv.Perm (Sample K V d) where
+  toFun z := ⟨((leftV z,endV z),midV z),swap_triple z.property⟩
+  invFun z := ⟨((leftV z,endV z),midV z),swap_triple z.property⟩
+  left_inv _ := rfl
+  right_inv _ := rfl
+
+variable [CharP K 2]
+omit [Fintype V] [Fintype (Dual K V)] [FiniteDimensional K V] in
+theorem sum_twice (x y : Arr K V d) : x+(x+y)=y := by
+  have z : x+x=0 := by
+    simpa only [one_smul,CharTwo.add_self_eq_zero, zero_smul] using (add_smul (1:K) 1 x).symm
+  rw [← add_assoc,z,zero_add]
+
+def sumPerm (K V : Type*) [Field K] [CharP K 2] [AddCommGroup V] [Module K V]
+    [FiniteDimensional K V] [Fintype V] [Fintype (Dual K V)] (d : ℕ) :
+    Equiv.Perm (Sample K V d) where
+  toFun z := ⟨((leftV z,midV z),midV z+endV z),sum_triple z.property⟩
+  invFun z := ⟨((leftV z,midV z),midV z+endV z),sum_triple z.property⟩
+  left_inv z := Subtype.ext (Prod.ext rfl (sum_twice (midV z) (endV z)))
+  right_inv z := Subtype.ext (Prod.ext rfl (sum_twice (midV z) (endV z)))
+
+variable {G : Type*} [Group G] (Z : Arr K V d → Arr K V d → G)
+
+def gens : Set G := {g | ∃ a b, (a,b) ∈ edges (⊥ : Ctx K V) d ∧ Z a b = g}
+
+def firstGen (z : Sample K V d) : ↥(gens Z) :=
+  ⟨Z (leftV z) (midV z),leftV z,midV z,mem_links.mpr (mem_trials.mp z.property).1,rfl⟩
+
+omit [CharP K 2] [FiniteDimensional K V] in
+theorem uniform_sum (F : Arr K V d → Arr K V d → Arr K V d → ℝ) :
+    avg (uniform (Sample K V d)) (fun z => F (leftV z) (midV z) (endV z)) =
+    (Fintype.card (Sample K V d) : ℝ)⁻¹ * ∑ z ∈ triples K V d, F z.1.1 z.1.2 z.2 := by
+  simp only [avg,uniform,← Finset.mul_sum]
+  congr 1
+  exact Finset.sum_attach (triples K V d) (fun z => F z.1.1 z.1.2 z.2)
+variable [Fintype K]
+
+omit [CharP K 2] [Group G] in
+theorem onto_first (hq : Fintype.card K = 2^20) (dim : 8*d ≤ finrank K V) :
+    Function.Surjective (firstGen Z) := by
+  rintro ⟨_,a,b,h,rfl⟩
+  have v := (edge_iff valid_bot).mp h
+  obtain ⟨c,hc⟩ := blocks_pos v hq (d := d) (by omega)
+  exact ⟨⟨((a,b),c),mem_trials.mpr ⟨mem_links.mp h,hc⟩⟩,rfl⟩
+
+omit [CharP K 2] [Group G] in
+theorem gen_mixing (hq : Fintype.card K = 2^20) (dim : 8*d ≤ finrank K V)
+    (shear : ∀ a b, (a,b) ∈ edges (⊥ : Ctx K V) d → ∀ t : K, Z (a+t • b) b = Z a b) :
+    Mixing (uniform (Sample K V d)) (firstGen Z) (fun z => firstGen Z (swapPerm K V d z)) := by
+  haveI : Nonempty (Sample K V d) := (trials_nonempty valid_bot hq (d := d) (V := V)
+    (by omega)).to_subtype
+  intro f hf
+  let F (a b : Arr K V d) := if h : Z a b ∈ gens Z then f ⟨Z a b,h⟩ else 0
+  have e (z : Sample K V d) : f (firstGen Z z) = F (leftV z) (midV z) := by
+    unfold F
+    rw [dif_pos (show Z (leftV z) (midV z) ∈ gens Z from (firstGen Z z).property)]
+    rfl
+  have sh (a b) (h : (a,b) ∈ edges (⊥ : Ctx K V) d) (t : K) :
+      F (a+t • b) b = F a b := by
+    unfold F; simp only [shear a b h t]
+  have w : 0 < (Fintype.card (Sample K V d):ℝ)⁻¹ := inv_pos.mpr (Nat.cast_pos.mpr Fintype.card_pos)
+  simp only [e] at hf ⊢
+  rw [uniform_sum (fun a b _ => F a b)] at hf
+  have l := lemma6 hq dim F sh ((mul_eq_zero.mp hf).resolve_left w.ne')
+  change avg (uniform (Sample K V d)) (fun z => F (leftV z) (midV z)*F (leftV z) (endV z)) ≤
+    1/100 * avg (uniform (Sample K V d)) (fun z => F (leftV z) (midV z)*F (leftV z) (midV z))
+  rw [uniform_sum (fun a b c => F a b*F a c),uniform_sum (fun a b _ => F a b*F a b)]
+  simp only [← sq]
+  exact (mul_le_mul_of_nonneg_left l w.le).trans_eq (by ring)
+
+def flagLaw (hq : Fintype.card K = 2^20) (dim : 8*d ≤ finrank K V)
+    (inv : ∀ a b, (a,b) ∈ edges (⊥ : Ctx K V) d → Z a b * Z a b = 1)
+    (prod : ∀ a b c, ((a,b),c) ∈ triples K V d → Z a b * Z a c = Z a (b+c))
+    (shear : ∀ a b, (a,b) ∈ edges (⊥ : Ctx K V) d → ∀ t : K, Z (a+t • b) b = Z a b)
+    (gen : Subgroup.closure (gens Z) = ⊤) :
+    TripleLaw (Sample K V d) ↥(gens Z) G := by
+  haveI : Nonempty (Sample K V d) := (trials_nonempty valid_bot hq (d := d) (V := V)
+    (by omega)).to_subtype
+  let σ := swapPerm K V d
+  let τ := sumPerm K V d
+  let s := firstGen Z
+  let t (z) := s (σ z)
+  let u (z) := t (τ z)
+  refine uniformLaw Subtype.val ?_ ?_ s t u (onto_first Z hq dim) ?_ σ τ
+    (fun _ => rfl) ?_ (fun _ => rfl) (fun _ => rfl) (gen_mixing Z hq dim shear)
+  · rintro ⟨_,a,b,h,rfl⟩; exact inv _ _ h
+  · rw [Subtype.range_val]; exact gen
+  · exact fun z => prod (leftV z) (midV z) (endV z) z.property
+  · intro z
+    apply Subtype.ext
+    change Z (leftV z) (endV z + midV z) = Z (leftV z) (midV z + endV z)
+    rw [add_comm]
+end Sofic.Flags
+end
+
+/-! ## Sofic.FlagMatrices -/
+
+/-! The two descriptions of the generators agree. All elementary
+membership assertions hold over arbitrary, possibly noncommutative algebras. -/
+noncomputable section
+namespace Sofic.Flags
+open Matrix Module Submodule
+open scoped Classical
+variable {n K R : Type*} [Fintype n] [DecidableEq n] [Field K] [Ring R] [Algebra K R]
+  {d : ℕ}
+
+abbrev Lists (K n : Type*) [Field K] (d : ℕ) := Arr K (n → K) d
+def coeff (φ : Dual K (n → K)) (j : n) := φ (Pi.single j 1)
+
+def mat (a : Lists K n d) : Arrays.Pair n (Fin d) K :=
+  (Matrix.of fun j i => a.1 i j, Matrix.of fun i j => coeff (a.2 i) j)
+
+theorem pairing (φ : Dual K (n → K)) (v : n → K) : coeff φ ⬝ᵥ v = φ v := by
+  have e : ∑ i, v i • (Pi.single i (1:K) : n → K) = v := by
+    funext j
+    simp [Finset.sum_apply,Pi.single_apply]
+  conv_rhs => rw [← e,map_sum]
+  unfold dotProduct
+  apply Finset.sum_congr rfl
+  intro i _
+  rw [map_smul,smul_eq_mul,mul_comm]
+  rfl
+
+omit [Fintype n] in
+theorem mat_add (a b : Lists K n d) : mat (a+b) = mat a + mat b := by
+  apply Prod.ext <;> ext <;> rfl
+
+omit [Fintype n] in
+theorem mat_smul (t : K) (a : Lists K n d) : mat (t • a) = t • mat a := by
+  apply Prod.ext <;> ext <;> rfl
+
+theorem pair_zero {a b : Lists K n d}
+    (h : sp K a.2 ≤ (sp K b.1).dualAnnihilator) : Arrays.zeroPair (mat a) (mat b) := by
+  unfold Arrays.zeroPair
+  ext i j
+  change coeff (a.2 i) ⬝ᵥ b.1 j = 0
+  rw [pairing]
+  exact ((sp K b.1).mem_dualAnnihilator _).mp (h (mem_sp K a.2 i)) _ (mem_sp K b.1 j)
+
+variable (r : Fin d → R)
+
+omit [Fintype n] in
+theorem split_B (a b : Lists K n d) : Arrays.B r (mat a) (mat b) =
+    ∑ i, outer (a.1 i) (coeff (b.2 i)) (r i) := by
+  ext j k
+  rw [Arrays.B,Matrix.mul_apply,Matrix.sum_apply]
+  apply Finset.sum_congr rfl
+  intro i _
+  rw [Matrix.mul_diagonal,Matrix.map_apply,Matrix.map_apply,outer_entry,
+    Algebra.smul_def,map_mul]
+  change algebraMap K R (a.1 i j) * r i * algebraMap K R (coeff (b.2 i) k) = _
+  rw [mul_assoc,← Algebra.commutes,← mul_assoc]
+
+theorem B_good (a b : Lists K n d) (h : Arrays.zeroPair (mat b) (mat a)) :
+    InEL (1+Arrays.B r (mat a) (mat b)) := by
+  have e (i j : Fin d) : coeff (b.2 i) ⬝ᵥ a.1 j = 0 := by
+    exact congrArg (fun M : Matrix (Fin d) (Fin d) K => M i j) h
+  rw [split_B]
+  apply inEL_sum _ _ (fun i => rank_one _ _ (e i i) _)
+  intro i j
+  rw [outer_mul,e,zero_smul,outer_zero]
+
+variable [Fintype K] [Fintype (Dual K (n → K))]
+
+theorem zeros {a b : Lists K n d} (h : (a,b) ∈ edges (⊥ : Ctx K (n → K)) d) :
+    Arrays.zeroPair (mat a) (mat a) ∧ Arrays.zeroPair (mat b) (mat b) ∧
+    Arrays.zeroPair (mat b) (mat a) ∧ Arrays.zeroPair (mat a) (mat b) := by
+  have q := ((edge_iff valid_bot).mp h).1
+  unfold Orth inc at q
+  simp only [bot_sup_eq,Prod.snd_sup,Prod.fst_sup,parts] at q
+  exact ⟨pair_zero (le_sup_left.trans (q.trans (dualAnnihilator_anti le_sup_left))),
+    pair_zero (le_sup_right.trans (q.trans (dualAnnihilator_anti le_sup_right))),
+    pair_zero (le_sup_right.trans (q.trans (dualAnnihilator_anti le_sup_left))),
+    pair_zero (le_sup_left.trans (q.trans (dualAnnihilator_anti le_sup_right)))⟩
+
+theorem S_good {a b : Lists K n d} (h : (a,b) ∈ edges (⊥ : Ctx K (n → K)) d) :
+    InEL (Arrays.S r (mat a) (mat b)) := by
+  obtain ⟨_,bb,ba,ab⟩ := zeros h
+  exact (B_good r a b ba).add (B_good r b a ab) (Arrays.vanishes _ _ _ _ _ bb)
+
+def generator (a b : Lists K n d) : EL n R :=
+  if h : (a,b) ∈ edges (⊥ : Ctx K (n → K)) d then (S_good r h).choose else 1
+
+theorem gen_val {a b : Lists K n d} (h : (a,b) ∈ edges (⊥ : Ctx K (n → K)) d) :
+    (generator r a b).val.val = Arrays.S r (mat a) (mat b) := by
+  rw [generator,dif_pos h]
+  exact (S_good r h).choose_spec
+
+variable [CharP K 2]
+
+theorem gen_inv (a b : Lists K n d) (h : (a,b) ∈ edges (⊥ : Ctx K (n → K)) d) :
+    generator r a b * generator r a b = 1 := by
+  obtain ⟨aa,bb,ba,ab⟩ := zeros h
+  apply Subtype.ext; apply Units.ext
+  change (generator r a b).val.val * (generator r a b).val.val = 1
+  rw [gen_val r h,Arrays.involution _ _ _ ba bb aa ab]
+
+omit [CharP K 2] in
+theorem gen_prod (a b c : Lists K n d) (h : ((a,b),c) ∈ triples K (n → K) d) :
+    generator r a b * generator r a c = generator r a (b+c) := by
+  have e : (a,b) ∈ edges (⊥ : Ctx K (n → K)) d := mem_links.mpr (mem_trials.mp h).1
+  have f : (a,c) ∈ edges (⊥ : Ctx K (n → K)) d := mem_links.mpr (mem_trials.mp (swap_triple h)).1
+  have g : (a,b+c) ∈ edges (⊥ : Ctx K (n → K)) d :=
+    mem_links.mpr (mem_trials.mp (swap_triple (sum_triple h))).1
+  have p := mem_trials.mp h
+  have bc : (b,c) ∈ edges (⊥ : Ctx K (n → K)) d := by
+    apply mem_links.mpr
+    refine ⟨mem_blocks.mpr (ext_mono bot_le (mem_blocks.mp p.1.2)),mem_blocks.mpr ?_⟩
+    exact ext_mono (sup_le_sup bot_le le_rfl) (mem_blocks.mp p.2)
+  apply Subtype.ext; apply Units.ext
+  change (generator r a b).val.val * (generator r a c).val.val = (generator r a (b+c)).val.val
+  rw [gen_val r e,gen_val r f,gen_val r g,mat_add]
+  exact Arrays.triple _ _ _ _ (zeros e).2.2.1 (zeros bc).2.2.2 (zeros e).1 (zeros f).2.2.2
+
+theorem gen_shear (a b : Lists K n d) (h : (a,b) ∈ edges (⊥ : Ctx K (n → K)) d) (t : K) :
+    generator r (a+t • b) b = generator r a b := by
+  have e : (a+t • b,b) ∈ edges (⊥ : Ctx K (n → K)) d := by
+    rw [edge_iff valid_bot,shear_context]
+    exact (edge_iff valid_bot).mp h
+  apply Subtype.ext; apply Units.ext
+  rw [gen_val r e,gen_val r h,mat_add,mat_smul,Arrays.shear]
+
+def matrixLaw (hq : Fintype.card K = 2^20) (dim : 8*d ≤ Fintype.card n)
+    (gen : Subgroup.closure (gens (generator (K := K) (n := n) r)) = ⊤) :
+    TripleLaw (Sample K (n → K) d) ↥(gens (generator (K := K) (n := n) r)) (EL n R) :=
+  flagLaw (generator r) hq (by simpa using dim) (gen_inv r) (gen_prod r) (gen_shear r) gen
+end Sofic.Flags
+end
+
+/-! ## Sofic.Coordinates -/
+
+/-! Complete two prescribed positions to disjoint coordinate lists.
+Independent nonzero rescaling preserves compatibility. -/
+noncomputable section
+namespace Sofic.Flags
+open Module Submodule
+open scoped Classical
+variable {n K : Type*} [Fintype n] [DecidableEq n] [Field K] {d : ℕ}
+
+abbrev Two (d : ℕ) := Fin d ⊕ Fin d
+
+structure Slots (n : Type*) (d : ℕ) where
+  x : Two d ↪ n
+  y : Two d ↪ n
+  disj : ∀ i j, x i ≠ y j
+
+theorem slots_at (dim : 4*d ≤ Fintype.card n) (i : Fin d) {j k : n} (e : j ≠ k) :
+    ∃ p : Slots n d, p.x (.inl i) = j ∧ p.y (.inr i) = k := by
+  obtain ⟨f⟩ := Function.Embedding.nonempty_of_card_le
+    (show Fintype.card (Two d ⊕ Two d) ≤ Fintype.card n by
+      simp only [Two,Fintype.card_sum,Fintype.card_fin]; omega)
+  let a : Two d ⊕ Two d := .inl (.inl i)
+  let b : Two d ⊕ Two d := .inr (.inr i)
+  let g := f.trans (Equiv.swap (f a) j).toEmbedding
+  have ga : g a = j := Equiv.swap_apply_left _ _
+  have gb : j ≠ g b := ga ▸ g.injective.ne (show a ≠ b by simp [a,b])
+  let h := g.trans (Equiv.swap (g b) k).toEmbedding
+  refine ⟨⟨⟨fun u => h (.inl u),fun _ _ q => Sum.inl.inj (h.injective q)⟩,
+    ⟨fun u => h (.inr u),fun _ _ q => Sum.inr.inj (h.injective q)⟩,
+    fun u v => h.injective.ne (by simp)⟩,?_,?_⟩
+  · change Equiv.swap (g b) k (g a) = j
+    rw [ga,Equiv.swap_apply_of_ne_of_ne gb e]
+  · exact Equiv.swap_apply_left _ _
+
+def axis (K : Type*) [Field K] (i : n) : n → K := Pi.single i 1
+def coord (K : Type*) [Field K] (i : n) : Dual K (n → K) := LinearMap.proj i
+
+omit [Fintype n] in
+theorem axis_at (i j : n) : axis K i j = if j=i then (1:K) else 0 := by
+  simp [axis,Pi.single_apply]
+
+omit [Fintype n] in
+theorem axis_eval (i j : n) : coord K i (axis K j) = if i=j then (1:K) else 0 :=
+  axis_at _ _
+
+omit [Fintype n] in
+theorem coeff_coord (i : n) : coeff (coord K i) = axis K i := by
+  funext j
+  change coord K i (axis K j) = _
+  by_cases h : i=j <;> simp [axis_eval,axis_at,h,Ne.symm]
+
+variable (p : Slots n d) (w : Two d → K)
+
+def vectors (i : Two d) := w i • axis K (p.x i)
+def forms (K : Type*) [Field K] (p : Slots n d) (i : Two d) := coord K (p.y i)
+
+omit [Fintype n] in
+theorem indep_vectors (hw : ∀ i, w i ≠ 0) : LinearIndependent K (vectors p w) := by
+  rw [Fintype.linearIndependent_iff]
+  intro f h i
+  have q := congrFun h (p.x i)
+  simp only [Finset.sum_apply,vectors,Pi.smul_apply,smul_eq_mul,axis_at,p.x.injective.eq_iff,
+    mul_ite,mul_zero,mul_one,Finset.sum_ite_eq,Finset.mem_univ,if_true,Pi.zero_apply] at q
+  exact (mul_eq_zero.mp q).resolve_right (hw i)
+
+omit [Fintype n] in
+theorem indep_forms : LinearIndependent K (forms K p) := by
+  rw [Fintype.linearIndependent_iff]
+  intro f h i
+  have q := congrArg (fun z : Dual K (n → K) => z (axis K (p.y i))) h
+  simp only [LinearMap.sum_apply,LinearMap.smul_apply,forms,axis_eval,p.y.injective.eq_iff,
+    smul_eq_mul,mul_ite,mul_zero,mul_one,Finset.sum_ite_eq',Finset.mem_univ,if_true,
+    LinearMap.zero_apply] at q
+  exact q
+
+omit [Fintype n] in
+theorem cross_slots (i j : Two d) : forms K p i (vectors p w j) = 0 := by
+  rw [vectors,map_smul,forms,axis_eval,if_neg (p.disj j i).symm,smul_zero]
+
+def firstList : Lists K n d :=
+  (fun i => vectors p w (.inl i),fun i => forms K p (.inl i))
+def secondList : Lists K n d :=
+  (fun i => vectors p w (.inr i),fun i => forms K p (.inr i))
+
+theorem span_halves {W : Type*} [AddCommGroup W] [Module K W] (x : Two d → W) :
+    sp K (fun i => x (.inl i)) ⊔ sp K (fun i => x (.inr i)) = span K (Set.range x) := by
+  have e : Sum.elim (fun i => x (.inl i)) (fun i => x (.inr i)) = x := by
+    funext j; cases j <;> rfl
+  unfold sp
+  rw [← Submodule.span_union,← Set.Sum.elim_range,e]
+
+theorem slot_pair [Fintype K] [Fintype (Dual K (n → K))] (hw : ∀ i, w i ≠ 0) :
+    (firstList p w,secondList p w) ∈ edges (⊥ : Ctx K (n → K)) d := by
+  rw [edge_iff valid_bot,inc,inc,bot_sup_eq]
+  simp only [Valid,Orth,parts,firstList,secondList,Prod.snd_sup,Prod.fst_sup,
+    span_halves,zero_add]
+  refine ⟨?_,?_,?_⟩
+  · apply span_le.mpr
+    rintro _ ⟨i,rfl⟩
+    apply (Submodule.mem_dualAnnihilator _).mpr
+    have h : span K (Set.range (vectors p w)) ≤ LinearMap.ker (forms K p i) := by
+      apply span_le.mpr
+      rintro _ ⟨j,rfl⟩
+      exact cross_slots p w i j
+    exact fun x hx => h hx
+  · rw [span_halves (vectors p w),finrank_span_eq_card (indep_vectors p w hw)]; simp [Two]
+  · rw [span_halves (forms K p),finrank_span_eq_card (indep_forms (K := K) p)]; simp [Two]
+
+end Sofic.Flags
+end
+
+/-! ## Sofic.Isolate -/
+
+/-! Isolating one elementary generator as a product of two flag generators. -/
+noncomputable section
+namespace Sofic.Flags
+open Matrix Module
+open scoped Classical
+variable {n K R : Type*} [Fintype n] [DecidableEq n] [Field K] [Ring R] [Algebra K R] {d : ℕ}
+
+omit [Fintype n] in
+theorem outer_coord (j k : n) (x : K) (r : R) :
+    outer (x • axis K j) (axis K k) r = single j k (x • r) := by
+  ext a b
+  by_cases u : j=a <;> by_cases v : k=b
+  · subst a; subst b; simp [outer_entry,axis_at]
+  · subst a; simp [outer_entry,axis_at,Matrix.single,v,Ne.symm v]
+  · subst b; simp [outer_entry,axis_at,Matrix.single,u,Ne.symm u]
+  · simp [outer_entry,axis_at,Matrix.single,u,Ne.symm u]
+
+variable (p : Slots n d) (r : Fin d → R)
+
+def sparse (w : Two d → K) : Matrix n n R :=
+  ∑ i : Two d, single (p.x i) (p.y (Sum.swap i)) (w i • Sum.elim r r i)
+
+omit [Fintype n] in
+theorem sparse_add (u v : Two d → K) :
+    sparse p r u + sparse p r v = sparse p r (u+v) := by
+  simp only [sparse,Pi.add_apply,add_smul,single_add,Finset.sum_add_distrib]
+
+theorem sparse_mul (u v : Two d → K) : sparse p r u * sparse p r v = 0 := by
+  unfold sparse
+  rw [Finset.sum_mul]
+  apply Finset.sum_eq_zero
+  intro i _
+  rw [Finset.mul_sum]
+  apply Finset.sum_eq_zero
+  intro j _
+  exact Matrix.single_mul_single_of_ne _ _ _ _ (p.disj j (Sum.swap i)).symm _
+
+omit [Fintype n] in
+theorem sparse_single (i : Fin d) (x : K) :
+    sparse p r (Pi.single (.inl i) x) =
+      single (p.x (.inl i)) (p.y (.inr i)) (x • r i) := by
+  unfold sparse
+  rw [Finset.sum_eq_single (Sum.inl i)]
+  · rw [Pi.single_eq_same]; rfl
+  · intro j _ h; rw [Pi.single_eq_of_ne h,zero_smul,single_zero]
+  · simp
+
+omit [Fintype n] in
+theorem sparse_formula (w : Two d → K) :
+    Arrays.X r (mat (firstList p w)) (mat (secondList p w)) = sparse p r w := by
+  rw [Arrays.X,split_B,split_B,sparse,Fintype.sum_sum_type]
+  simp only [firstList,secondList,vectors,forms,coeff_coord,outer_coord,Sum.swap,
+    Sum.elim_inl,Sum.elim_inr]
+
+variable [Fintype K]
+
+theorem two_nonzero (hq : Fintype.card K = 2^20) (t : K) :
+    ∃ a b : K, a ≠ 0 ∧ b ≠ 0 ∧ a+b=t := by
+  have e := Finset.card_insert_le (0:K) ({t} : Finset K)
+  rw [Finset.card_singleton] at e
+  obtain ⟨a,_,ha⟩ := Finset.exists_mem_notMem_of_card_lt_card
+    (show (insert 0 ({t} : Finset K)).card < (Finset.univ : Finset K).card by
+      rw [Finset.card_univ,hq]; omega)
+  simp only [Finset.mem_insert,Finset.mem_singleton,not_or] at ha
+  exact ⟨a,t-a,ha.1,sub_ne_zero.mpr (Ne.symm ha.2),by abel⟩
+
+variable [CharP K 2] [Fintype (Dual K (n → K))]
+
+theorem isolate (hq : Fintype.card K = 2^20) (dim : 4*d ≤ Fintype.card n)
+    (i : Fin d) (x : K) : AllPositions
+      (Subgroup.closure (gens (generator (K := K) (n := n) r))) (x • r i) := by
+  intro j k jk
+  obtain ⟨p,hj,hk⟩ := slots_at dim i jk
+  obtain ⟨a,b,ha,hb,e⟩ := two_nonzero hq x
+  let w (a : K) (t : Two d) := if t = .inl i then a else 1
+  let g (a : K) := generator r (firstList p (w a)) (secondList p (w a))
+  have ok (c : K) (hc : c ≠ 0) : (firstList p (w c),secondList p (w c)) ∈
+      edges (⊥ : Ctx K (n → K)) d := slot_pair p _ (fun t => by unfold w; split <;> simp [hc])
+  have val (c : K) (hc : c ≠ 0) : (g c).val.val = 1 + sparse p r (w c) := by
+    unfold g
+    rw [gen_val r (ok c hc),Arrays.S,sparse_formula]
+  have add : w a + w b = Pi.single (.inl i) x := by
+    funext t
+    by_cases h : t = .inl i
+    · subst t; simp [w,e]
+    · simp [w,h,CharTwo.add_self_eq_zero]
+  have product : g a * g b = elem jk (x • r i) := by
+    apply Subtype.ext; apply Units.ext
+    change (g a).val.val * (g b).val.val = 1 + single j k (x • r i)
+    rw [val _ ha,val _ hb,Matrix.add_mul,one_mul,Matrix.mul_add,mul_one,sparse_mul,add_zero,
+      add_assoc,add_comm (sparse p r (w b)),sparse_add,add,sparse_single,hj,hk]
+  rw [← product]
+  exact Subgroup.mul_mem _ (Subgroup.subset_closure ⟨_,_,ok a ha,rfl⟩)
+    (Subgroup.subset_closure ⟨_,_,ok b hb,rfl⟩)
+end Sofic.Flags
+end
+
+/-! ## Sofic.Transfer -/
+
+/-! Proposition 7 and Corollary 8, including production of the law. -/
+noncomputable section
+namespace Sofic
+open Module Flags
+variable {K R G : Type} [Field K] [CharP K 2] [Fintype K] [Ring R] [Algebra K R] [Group G]
+  {m d : ℕ}
+
+def HasLaw (G : Type) [Group G] : Prop :=
+  ∃ (Ω S : Type) (_ : Fintype Ω), Nonempty (TripleLaw Ω S G)
+
+theorem HasLaw.fg (h : HasLaw G) : Group.FG G := by
+  obtain ⟨Ω,S,_,⟨T⟩⟩ := h
+  haveI : Finite S := Finite.of_surjective T.s (fun a =>
+    let ⟨i,_,e⟩ := T.support a; ⟨i,e⟩)
+  apply Group.fg_iff.mpr
+  refine ⟨Set.range T.gen,top_unique ?_,Set.finite_range _⟩
+  have inc : Submonoid.closure (Set.range T.gen) ≤ (Subgroup.closure (Set.range T.gen)).toSubmonoid :=
+    Submonoid.closure_le.mpr (fun _ hx => Subgroup.subset_closure hx)
+  rw [T.generates] at inc
+  exact fun x _ => inc (Submonoid.mem_top x)
+
+omit [CharP K 2] in
+def dualFintype (K : Type) [Field K] [Fintype K] (m : ℕ) :
+    Fintype (Dual K (Fin m → K)) :=
+  Fintype.ofEquiv _ (Module.finBasis K (Dual K (Fin m → K))).equivFun.toEquiv.symm
+
+theorem proposition7 (hq : Fintype.card K = 2^20) (dim : 8*d ≤ m)
+    (r : Fin d → R) (unit : ∃ i, r i = 1) (span : Algebra.adjoin K (Set.range r) = ⊤) :
+    HasLaw (EL (Fin m) R) := by
+  letI := dualFintype K m
+  let U := Subgroup.closure (gens (generator (K := K) (n := Fin m) r))
+  have el (i : Fin d) (x : K) : AllPositions U (x • r i) :=
+    isolate r hq (by rw [Fintype.card_fin]; omega) i x
+  obtain ⟨i,hi⟩ := unit
+  have H (x : R) : AllPositions U x := by
+    have mem : x ∈ Algebra.adjoin K (Set.range r) := by rw [span]; trivial
+    induction mem using Algebra.adjoin_induction with
+    | mem y hy =>
+      obtain ⟨j,rfl⟩ := hy
+      simpa only [one_smul] using el j 1
+    | algebraMap a =>
+      rw [Algebra.algebraMap_eq_smul_one,← hi]
+      exact el i a
+    | add x y _ _ hx hy =>
+      intro j k jk
+      rw [elem_add]
+      exact U.mul_mem (hx j k jk) (hy j k jk)
+    | mul x y _ _ hx hy => exact hx.mul hy (third_fin (by have := i.isLt; omega))
+  have full : U = ⊤ := elementary_span U (fun j k jk x => H x j k jk)
+  exact ⟨_,_,_,⟨matrixLaw r hq (by rw [Fintype.card_fin]; exact dim) full⟩⟩
+
+theorem law_group_ring (hq : Fintype.card K = 2^20) (dim : 8*(d+1) ≤ m)
+    (x : Fin d → G) (gen : Submonoid.closure (Set.range x) = ⊤) :
+    HasLaw (EL (Fin m) (MonoidAlgebra K G)) := by
+  letI := dualFintype K m
+  let w : Fin (d+1) → G := Fin.cons 1 x
+  let r (i : Fin (d+1)) := MonoidAlgebra.single (w i) (1:K)
+  let U := Subgroup.closure (gens (generator (K := K) (n := Fin m) r))
+  have el (i : Fin (d+1)) (a : K) : AllPositions U (MonoidAlgebra.single (w i) a) := by
+    have h : AllPositions U (a • r i) := isolate r hq (by rw [Fintype.card_fin]; omega) i a
+    simpa only [r,MonoidAlgebra.smul_single,smul_eq_mul,mul_one] using h
+  have full : U = ⊤ := by
+    apply group_ring_span U (third_fin (by omega)) (Set.range x) gen
+    · rintro _ ⟨i,rfl⟩ a
+      simpa only [w,Fin.cons_succ] using el i.succ a
+    · intro a; exact el 0 a
+  exact ⟨_,_,_,⟨matrixLaw r hq (by rw [Fintype.card_fin]; exact dim) full⟩⟩
+
+theorem corollary8 (hq : Fintype.card K = 2^20) (dim : 8*(d+1) ≤ m)
+    (x : Fin d → G) (gen : Submonoid.closure (Set.range x) = ⊤)
+    (perfect : commutator G = ⊤) (sof : LinearlySofic (EL (Fin m) (MonoidAlgebra K G))) :
+    Hyperlinear G := by
+  obtain ⟨_,_,_,⟨T⟩⟩ := law_group_ring hq dim x gen
+  obtain ⟨sizes,ω,h,free,π,sep⟩ := proposition4 T sof
+  let i : Fin m := ⟨0,by omega⟩
+  let j : Fin m := ⟨1,by omega⟩
+  let k : Fin m := ⟨2,by omega⟩
+  have ij : i ≠ j := by simp [i,j]
+  have ik : i ≠ k := by simp [i,k]
+  have jk : j ≠ k := by simp [j,k]
+  exact ⟨sizes,ω,h,free,group_algebra_embedding ij ik jk perfect π sep⟩
+
+theorem transfer80 (hq : Fintype.card K = 2^20)
+    (x : Fin 9 → G) (gen : Submonoid.closure (Set.range x) = ⊤)
+    (perfect : commutator G = ⊤) (hALT : ¬ Hyperlinear G) :
+    Group.FG (EL (Fin 80) (MonoidAlgebra K G)) ∧
+    ¬ LinearlySofic (EL (Fin 80) (MonoidAlgebra K G)) :=
+  ⟨(law_group_ring hq (m := 80) (by decide) x gen).fg,
+    fun sof => hALT (corollary8 hq (by decide) x gen perfect sof)⟩
+
+end Sofic
+end
+
+/-! ## Sofic.Cycle -/
+
+/-! Generating the elementary group in degree three. -/
+namespace Sofic.ALT
+open Matrix
+abbrev I := Fin 3
+abbrev E (R : Type) [Ring R] := EL I R
+def h01 : (0 : I) ≠ 1 := by decide
+def h12 : (1 : I) ≠ 2 := by decide
+def h20 : (2 : I) ≠ 0 := by decide
+variable {R : Type} [Ring R] {i j : I}
+
+def mat (g : E R) : Matrix I I R := g.val.val
+theorem mat_mul (g h : E R) : mat (g*h) = mat g * mat h := rfl
+theorem mat_one : mat (1 : E R) = 1 := rfl
+theorem mat_elem (ij : i ≠ j) (x : R) : mat (elem ij x) = 1 + single i j x := rfl
+theorem mat_inj {a b : E R} (e : mat a = mat b) : a = b :=
+  Subtype.ext (Units.ext e)
+
+def turn (ij : i ≠ j) : E R :=
+  elem ij (-1 : R) * elem ij.symm (1 : R) * elem ij (-1 : R)
+def cycle (R : Type) [Ring R] : E R := turn h01 * turn h12
+
+theorem turn_mat (ij : i ≠ j) :
+    mat (turn ij : E R) =
+      1 + single i j (-1) + single j i 1 + single i i (-1) + single j j (-1) := by
+  have negS (a b : I) (y : R) : single a b (-y) = -single a b y := by
+    apply eq_neg_of_add_eq_zero_left
+    rw [← single_add,neg_add_cancel,single_zero]
+  simp [turn,mat_mul,mat_elem,Matrix.add_mul,Matrix.mul_add,ij.symm,negS]
+  abel
+
+set_option maxHeartbeats 800000 in
+theorem cycle_mat : mat (cycle R) = !![0,0,1;1,0,0;0,1,0] := by
+  rw [cycle,mat_mul,turn_mat,turn_mat]
+  ext i j
+  fin_cases i <;> fin_cases j <;>
+    simp [Matrix.mul_apply, Fin.sum_univ_succ, Matrix.single, Matrix.one_apply, I]
+
+theorem cycle_cube : cycle R * cycle R * cycle R = 1 := by
+  apply mat_inj
+  rw [mat_mul,mat_mul,cycle_mat,mat_one]
+  ext i j
+  fin_cases i <;> fin_cases j <;>
+    simp [Matrix.mul_apply, Fin.sum_univ_succ, I]
+
+theorem cycle01 (x : R) : cycle R * elem h01 x = elem h12 x * cycle R := by
+  apply mat_inj
+  simp only [mat_mul,cycle_mat,mat_elem]
+  ext i j
+  fin_cases i <;> fin_cases j <;>
+    simp [Matrix.mul_apply, Fin.sum_univ_succ, Matrix.single, Matrix.one_apply,I]
+
+theorem cycle12 (x : R) : cycle R * elem h12 x = elem h20 x * cycle R := by
+  apply mat_inj
+  simp only [mat_mul,cycle_mat,mat_elem]
+  ext i j
+  fin_cases i <;> fin_cases j <;>
+    simp [Matrix.mul_apply, Fin.sum_univ_succ, Matrix.single, Matrix.one_apply,I]
+
+theorem elementary_zero (ij : i ≠ j) : elem ij (0 : R) = 1 := by
+  apply mat_inj
+  simp [mat_elem,mat_one]
+
+theorem elementary_inv (ij : i ≠ j) (x : R) : (elem ij x)⁻¹ = elem ij (-x) := by
+  apply inv_eq_of_mul_eq_one_right
+  rw [← elem_add,add_neg_cancel,elementary_zero]
+
+theorem all_pos (U : Subgroup (E R)) (p : cycle R ∈ U) (base : elem h01 (1:R) ∈ U)
+    {x : R} (a : elem h01 x ∈ U) : AllPositions U x := by
+  have cyc (z : R) (u : elem h01 z ∈ U) : elem h12 z ∈ U ∧ elem h20 z ∈ U := by
+    have v := U.mul_mem (U.mul_mem p u) (U.inv_mem p)
+    rw [cycle01,mul_inv_cancel_right] at v
+    have w := U.mul_mem (U.mul_mem p v) (U.inv_mem p)
+    rw [cycle12,mul_inv_cancel_right] at w
+    exact ⟨v,w⟩
+  have other {i j k : I} {ij : i ≠ j} {jk : j ≠ k} (ik : i ≠ k)
+      (u : elem ij x ∈ U) (v : elem jk (1:R) ∈ U) : elem ik x ∈ U := by
+    rw [← mul_one x,← elem_comm ij jk ik,commutatorElement_def]
+    exact U.mul_mem (U.mul_mem (U.mul_mem u v) (U.inv_mem u)) (U.inv_mem v)
+  obtain ⟨b,c⟩ := cyc _ a
+  obtain ⟨d,e⟩ := cyc _ base
+  intro i j ij
+  fin_cases i <;> fin_cases j
+  · exact (ij rfl).elim
+  · exact a
+  · exact other h20.symm a d
+  · exact other h01.symm b e
+  · exact (ij rfl).elim
+  · exact b
+  · exact c
+  · exact other h12.symm c base
+  · exact (ij rfl).elim
+
+theorem int_span (U : Subgroup (E ℤ)) (p : cycle ℤ ∈ U) (base : elem h01 (1:ℤ) ∈ U) :
+    U = ⊤ := by
+  apply elementary_span
+  intro i j ij x
+  apply all_pos U p base _ i j ij
+  induction x using Int.induction_on with
+  | zero => rw [elementary_zero]; exact U.one_mem
+  | succ n ih => rw [elem_add]; exact U.mul_mem ih base
+  | pred n ih =>
+    rw [sub_eq_add_neg,elem_add,← elementary_inv h01 (1:ℤ)]
+    exact U.mul_mem ih (U.inv_mem base)
+end Sofic.ALT
+
+/-! ## Sofic.Euclid -/
+
+/-! Elementary row reduction over the integers. -/
+namespace Sofic.ALT
+open Matrix
+abbrev M3 := Matrix I I ℤ
+
+theorem mat_det (g : E ℤ) : (mat g).det = 1 := by
+  let D : Subgroup M3ˣ :=
+    { carrier := {u | u.val.det = 1}
+      one_mem' := det_one
+      mul_mem' := by
+        intro a b ha hb
+        change (a.val * b.val).det = 1
+        rw [det_mul,show a.val.det = 1 from ha,show b.val.det = 1 from hb,one_mul]
+      inv_mem' := by
+        intro a ha
+        have h := congrArg Matrix.det a.val_inv
+        rw [det_mul,show a.val.det = 1 from ha,one_mul,det_one] at h
+        exact h }
+  have le : E ℤ ≤ D := by
+    apply (Subgroup.closure_le _).mpr
+    rintro _ ⟨i,j,ij,x,rfl⟩
+    exact det_transvection_of_ne i j ij x
+  exact le g.property
+
+variable {i j : I}
+
+theorem row (ij : i ≠ j) (x : ℤ) (A : M3) (c : I) :
+    (mat (elem ij x) * A) i c = A i c + x * A j c :=
+  transvection_mul_apply_same _ _ _ _ _
+theorem fixed_row (ij : i ≠ j) (x : ℤ) (A : M3) {k : I} (ki : k ≠ i) (c : I) :
+    (mat (elem ij x) * A) k c = A k c :=
+  transvection_mul_apply_of_ne _ _ _ _ ki _ _
+
+theorem turn_rows (ij : i ≠ j) (A : M3) (c : I) :
+    (mat (turn ij : E ℤ) * A) i c = -A j c ∧ (mat (turn ij : E ℤ) * A) j c = A i c := by
+  simp only [turn,mat_mul,Matrix.mul_assoc,row,fixed_row _ _ _ ij,fixed_row _ _ _ ij.symm]
+  constructor <;> ring
+
+theorem turn_fixed (ij : i ≠ j) (A : M3) {k : I} (ki : k ≠ i) (kj : k ≠ j) (c : I) :
+    (mat (turn ij : E ℤ) * A) k c = A k c := by
+  simp only [turn,mat_mul,Matrix.mul_assoc,fixed_row _ _ _ ki,fixed_row _ _ _ kj]
+
+theorem clear_entry (ij : i ≠ j) (c : I) (A : M3) :
+    ∃ B : M3, (∃ g : E ℤ, B = mat g * A) ∧ B j c = 0 ∧
+      (∀ k, k ≠ i → k ≠ j → ∀ t, B k t = A k t) ∧
+      (∀ t, A i t = 0 → A j t = 0 → B i t = 0 ∧ B j t = 0) := by
+  by_cases z : A j c = 0
+  · exact ⟨A,⟨1,by rw [mat_one,Matrix.one_mul]⟩,z,fun _ _ _ _ => rfl,fun _ a b => ⟨a,b⟩⟩
+  let x := -(A i c / A j c)
+  let g : E ℤ := turn ij * elem ij x
+  let M := mat g * A
+  have mi (t : I) : M i t = -A j t := by
+    unfold M g
+    rw [mat_mul,Matrix.mul_assoc,(turn_rows ij _ _).1,fixed_row _ _ _ ij.symm]
+  have mj (t : I) : M j t = A i t + x * A j t := by
+    unfold M g
+    rw [mat_mul,Matrix.mul_assoc,(turn_rows ij _ _).2,row]
+  have dec : (M j c).natAbs < (A j c).natAbs := by
+    have e : M j c = A i c % A j c := by
+      rw [mj,Int.emod_def]; unfold x; ring
+    rw [e]
+    have := Int.emod_nonneg (A i c) z
+    have := Int.emod_lt (A i c) z
+    omega
+  obtain ⟨B,⟨h,hh⟩,b,fix,zero⟩ := clear_entry ij c M
+  refine ⟨B,⟨h*g,by rw [hh,mat_mul,Matrix.mul_assoc]⟩,b,?_,?_⟩
+  · intro k ki kj t
+    rw [fix k ki kj t]
+    unfold M g
+    rw [mat_mul,Matrix.mul_assoc,turn_fixed ij _ ki kj,fixed_row _ _ _ ki]
+  · intro t a b
+    exact zero t (by rw [mi,b,neg_zero]) (by rw [mj,a,b,mul_zero,add_zero])
+termination_by (A j c).natAbs
+
+end Sofic.ALT
+
+/-! ## Sofic.Integer -/
+
+/-! EL₃(ℤ) and SL₃(ℤ) consist of precisely the same matrices. -/
+namespace Sofic.ALT
+open Matrix
+
+theorem diagonal_el (A : M3) (hd : A 0 0 * A 1 1 * A 2 2 = 1) :
+    ∃ g : E ℤ, mat g = diagonal fun i => A i i := by
+  let a := A 0 0
+  let b := A 1 1
+  let c := A 2 2
+  change a * b * c = 1 at hd
+  let u : ℤˣ := ⟨a,b*c,by linear_combination hd,by linear_combination hd⟩
+  let v : ℤˣ := ⟨b,a*c,by linear_combination hd,by linear_combination hd⟩
+  let f := Units.coeHom ℤ
+  refine ⟨⟨paired f 0 2 u * paired f 1 2 v,
+    (E ℤ).mul_mem (paired_mem f h20.symm u) (paired_mem f h12 v)⟩,?_⟩
+  change (paired f (0 : I) 2 u * paired f (1 : I) 2 v).val = _
+  simp only [paired,Units.val_mul,diagAt_val,diagonal_mul_diagonal]
+  congr 1
+  funext i
+  fin_cases i <;> simp [I,f,u,v,a,b,c]
+  change A 1 1 * A 2 2 * (A 0 0 * A 2 2) = A 2 2
+  unfold a b c at hd
+  linear_combination A 2 2 * hd
+
+set_option maxHeartbeats 600000 in
+theorem upper_el (A : M3) (hd : A.det = 1)
+    (a : A 1 0 = 0) (b : A 2 0 = 0) (c : A 2 1 = 0) :
+    ∃ g : E ℤ, mat g = A := by
+  simp [det_fin_three,a,b,c] at hd
+  obtain ⟨g,e⟩ := diagonal_el A hd
+  let x := A 1 2 * (A 0 0 * A 1 1)
+  let y := A 0 2 * (A 0 0 * A 1 1)
+  let z := A 0 1 * (A 0 0 * A 2 2)
+  have ex : x * A 2 2 = A 1 2 := by unfold x; linear_combination A 1 2 * hd
+  have ey : y * A 2 2 = A 0 2 := by unfold y; linear_combination A 0 2 * hd
+  have ez : z * A 1 1 = A 0 1 := by unfold z; linear_combination A 0 1 * hd
+  refine ⟨elem h12 x * (elem h20.symm y * (elem h01 z * g)),?_⟩
+  simp only [mat_mul,e]
+  ext i j
+  fin_cases i <;> fin_cases j <;>
+    simp [row,fixed_row,I,a,b,c,ex,ey,ez,-Matrix.mul_diagonal]
+
+theorem reduce_el {A B : M3} (e : ∃ g : E ℤ, B = mat g * A)
+    (h : ∃ t : E ℤ, mat t = B) : ∃ r : E ℤ, mat r = A := by
+  obtain ⟨g,rfl⟩ := e
+  obtain ⟨t,ht⟩ := h
+  exact ⟨g⁻¹*t, by rw [mat_mul,ht,← Matrix.mul_assoc,← mat_mul,inv_mul_cancel,mat_one,Matrix.one_mul]⟩
+
+theorem reduce_det {A B : M3} (e : ∃ g : E ℤ, B = mat g * A) : B.det = A.det := by
+  obtain ⟨g,rfl⟩ := e
+  rw [det_mul,mat_det,one_mul]
+
+theorem integer_el (A : M3) (hd : A.det = 1) : ∃ g : E ℤ, mat g = A := by
+  obtain ⟨B,hB,b,_,_⟩ := clear_entry h01 0 A
+  obtain ⟨C,hC,c,fix,_⟩ := clear_entry h20.symm 0 B
+  obtain ⟨D,hD,d,_,zero⟩ := clear_entry h12 1 C
+  obtain ⟨u,v⟩ := zero 0 ((fix 1 h01.symm h12 0).trans b) c
+  have h : D.det = 1 := by rw [reduce_det hD,reduce_det hC,reduce_det hB,hd]
+  exact reduce_el hB (reduce_el hC (reduce_el hD (upper_el D h u v d)))
+
+def toSL : E ℤ →* SpecialLinearGroup I ℤ where
+  toFun g := ⟨mat g,mat_det g⟩
+  map_one' := rfl
+  map_mul' _ _ := rfl
+
+noncomputable def integerEquiv : E ℤ ≃* SpecialLinearGroup I ℤ :=
+  MulEquiv.ofBijective toSL (by
+    constructor
+    · intro g h e
+      exact mat_inj (congrArg Subtype.val e)
+    · intro A
+      obtain ⟨g,hg⟩ := integer_el A.val A.property
+      exact ⟨g,Subtype.ext hg⟩)
+
+end Sofic.ALT
+
+/-! ## Sofic.Double -/
+
+/-! The double in the external theorem, written as a presentation.
+The multiplication tables impose the two factors on each side. The action
+is specified on monomial transvections. Gluing is on the transvections
+whose exponent vectors are nonnegative. -/
+noncomputable section
+namespace Sofic.ALT
+open Matrix
+abbrev Power := I → ℤ
+abbrev Laurent := AddMonoidAlgebra (ZMod 2) Power
+def X (v : Power) : Laurent := AddMonoidAlgebra.single v 1
+theorem X_zero : X 0 = 1 := rfl
+theorem X_add (v w : Power) : X (v+w) = X v * X w := by
+  rw [X,X,X,AddMonoidAlgebra.single_mul_single,one_mul]
+
+inductive Letter where
+  | laur (s : Bool) (x : E Laurent)
+  | integer (s : Bool) (g : SpecialLinearGroup I ℤ)
+
+def L (s : Bool) (x : E Laurent) : FreeGroup Letter := FreeGroup.of (.laur s x)
+def Z (s : Bool) (g : SpecialLinearGroup I ℤ) : FreeGroup Letter := FreeGroup.of (.integer s g)
+
+inductive Rel : FreeGroup Letter → Prop where
+  | laur (s x y) : Rel (L s (x*y) * (L s x * L s y)⁻¹)
+  | integer (s g h) : Rel (Z s (g*h) * (Z s g * Z s h)⁻¹)
+  | action (s g) {i j : I} (ij : i ≠ j) (v : Power) :
+      Rel ((Z s g * L s (elem ij (X v)) * (Z s g)⁻¹) *
+        (L s (elem ij (X (g.val *ᵥ v))))⁻¹)
+  | glue {i j : I} (ij : i ≠ j) (v : Power) (hv : ∀ i, 0 ≤ v i) :
+      Rel (L true (elem ij (X v)) * (L false (elem ij (X v)))⁻¹)
+
+def rels : Set (FreeGroup Letter) := {r | Rel r}
+abbrev Delta := PresentedGroup rels
+def q := PresentedGroup.mk rels
+theorem relation {a b : FreeGroup Letter} (r : Rel (a * b⁻¹)) : q a = q b :=
+  PresentedGroup.mk_eq_mk_of_mul_inv_mem r
+
+def laur (s : Bool) : E Laurent →* Delta where
+  toFun x := q (L s x)
+  map_one' := by
+    have e := relation (Rel.laur s 1 1)
+    rw [one_mul,map_mul] at e
+    exact (mul_left_cancel ((mul_one _).trans e)).symm
+  map_mul' x y := (relation (.laur s x y)).trans (map_mul _ _ _)
+
+def integralSL (s : Bool) : SpecialLinearGroup I ℤ →* Delta where
+  toFun g := q (Z s g)
+  map_one' := by
+    have e := relation (Rel.integer s 1 1)
+    rw [one_mul,map_mul] at e
+    exact (mul_left_cancel ((mul_one _).trans e)).symm
+  map_mul' g h := (relation (.integer s g h)).trans (map_mul _ _ _)
+
+def integer (s : Bool) : E ℤ →* Delta := (integralSL s).comp integerEquiv.toMonoidHom
+
+theorem action (s : Bool) (g : E ℤ) {i j : I} (ij : i ≠ j) (v : Power) :
+    integer s g * laur s (elem ij (X v)) * (integer s g)⁻¹ =
+      laur s (elem ij (X (mat g *ᵥ v))) := by
+  have e := relation (Rel.action s (integerEquiv g) ij v)
+  rw [map_mul,map_mul,map_inv] at e
+  exact e
+
+theorem glue (s : Bool) {i j : I} (ij : i ≠ j) (v : Power) (hv : ∀ i, 0 ≤ v i) :
+    laur s (elem ij (X v)) = laur false (elem ij (X v)) := by
+  cases s
+  · rfl
+  · exact relation (Rel.glue ij v hv)
+
+theorem full (U : Subgroup Delta) (a : ∀ s x, laur s x ∈ U) (b : ∀ s g, integer s g ∈ U) :
+    U = ⊤ := by
+  apply top_unique
+  intro x _
+  apply PresentedGroup.generated_by rels U _ x
+  rintro (⟨s,y⟩|⟨s,g⟩)
+  · exact a s y
+  · obtain ⟨y,rfl⟩ := integerEquiv.surjective g
+    exact b s y
+
+theorem perfect : commutator Delta = ⊤ :=
+  full _ (fun s => perfect_image (laur s) (perfect_EL _ (third_fin (by decide))))
+    (fun s => perfect_image (integer s) (perfect_EL _ (third_fin (by decide))))
+end Sofic.ALT
+end
+
+/-! ## Sofic.Laurent -/
+
+/-! Spanning all Laurent coefficients from the orbit of the first variable. -/
+noncomputable section
+namespace Sofic.ALT
+open Matrix
+def basisVec (i : I) : Power := Pi.single i 1
+
+theorem cycle_basis0 : mat (cycle ℤ) *ᵥ basisVec 0 = basisVec 1 := by
+  rw [cycle_mat]
+  funext i
+  fin_cases i <;> simp [mulVec,dotProduct,basisVec,Pi.single_apply,I]
+
+theorem cycle_basis1 : mat (cycle ℤ) *ᵥ basisVec 1 = basisVec 2 := by
+  rw [cycle_mat]
+  funext i
+  fin_cases i <;> simp [mulVec,dotProduct,basisVec,Pi.single_apply,I]
+
+theorem negate_basis0 : mat (turn h01 : E ℤ) *ᵥ (mat (turn h01 : E ℤ) *ᵥ basisVec 0) =
+    -basisVec 0 := by
+  rw [turn_mat]
+  funext i
+  fin_cases i <;> simp [mulVec,dotProduct,basisVec,Pi.single_apply,Fin.sum_univ_succ,I,
+    Matrix.single,Matrix.one_apply]
+
+theorem orbit (i : I) : ∃ g : E ℤ, mat g *ᵥ basisVec 0 = basisVec i := by
+  fin_cases i
+  · exact ⟨1,by rw [mat_one,one_mulVec]; rfl⟩
+  · exact ⟨cycle ℤ,cycle_basis0⟩
+  · exact ⟨cycle ℤ * cycle ℤ,by rw [mat_mul,← mulVec_mulVec,cycle_basis0,cycle_basis1]; rfl⟩
+
+theorem orbit_neg (i : I) : ∃ g : E ℤ, mat g *ᵥ basisVec 0 = -basisVec i := by
+  obtain ⟨g,e⟩ := orbit i
+  refine ⟨g * (turn h01 * turn h01),?_⟩
+  rw [mat_mul,mat_mul,← mulVec_mulVec,← mulVec_mulVec,negate_basis0,mulVec_neg,e]
+
+theorem laurent_span (U : Subgroup (E Laurent)) (p : cycle Laurent ∈ U)
+    (base : elem h01 (1:Laurent) ∈ U)
+    (orb : ∀ g : E ℤ, elem h01 (X (mat g *ᵥ basisVec 0)) ∈ U) :
+    U = ⊤ := by
+  let A (v : Power) := AllPositions U (X v)
+  have zero : A 0 := all_pos U p base base
+  have add (v w : Power) (a : A v) (b : A w) : A (v+w) := by
+    unfold A
+    rw [X_add]
+    exact AllPositions.mul a b (third_fin (by decide))
+  have axis (i : I) (z : ℤ) : A (z • basisVec i) := by
+    obtain ⟨g,e⟩ := orbit i
+    obtain ⟨h,f⟩ := orbit_neg i
+    have pos : A (basisVec i) := e ▸ (show A (mat g *ᵥ basisVec 0) from all_pos U p base (orb g))
+    have neg : A (-basisVec i) := f ▸ (show A (mat h *ᵥ basisVec 0) from all_pos U p base (orb h))
+    induction z using Int.induction_on with
+    | zero => rw [zero_smul]; exact zero
+    | succ n ih => rw [add_smul,one_smul]; exact add _ _ ih pos
+    | pred n ih => rw [sub_smul,one_smul,sub_eq_add_neg]; exact add _ _ ih neg
+  have mon (v : Power) : A v := by
+    have eq : v = v 0 • basisVec 0 + v 1 • basisVec 1 + v 2 • basisVec 2 := by
+      funext i
+      fin_cases i <;> simp [basisVec,I]
+    exact eq.symm ▸ (show A (v 0 • basisVec 0 + v 1 • basisVec 1 + v 2 • basisVec 2)
+      from add _ _ (add _ _ (axis _ _) (axis _ _)) (axis _ _))
+  apply elementary_span
+  intro i j ij x
+  induction x using Finsupp.induction with
+  | zero => rw [elementary_zero]; exact U.one_mem
+  | single_add v a y _ ha hy =>
+    have e : a = 1 := (show ∀ z : ZMod 2, z ≠ 0 → z = 1 by decide) a ha
+    rw [elem_add,e]
+    exact U.mul_mem (mon v i j ij) hy
+
+end Sofic.ALT
+end
+
+/-! ## Sofic.Nine -/
+
+/-! The nine generators of the double, with no inverse symbols needed. -/
+noncomputable section
+namespace Sofic.ALT
+open Matrix
+
+def nine : Fin 9 → Delta :=
+  ![laur false (cycle Laurent), laur false (elem h01 1), laur false (elem h01 (X (basisVec 0))),
+    integer false (cycle ℤ), integer false (elem h01 1), integer false (elem h01 (-1)),
+    integer true (cycle ℤ), integer true (elem h01 1), integer true (elem h01 (-1))]
+
+def both {G : Type} [Group G] (M : Submonoid G) : Subgroup G where
+  carrier := {g | g ∈ M ∧ g⁻¹ ∈ M}
+  one_mem' := ⟨M.one_mem,by rw [inv_one]; exact M.one_mem⟩
+  mul_mem' {x y} a b := ⟨M.mul_mem a.1 b.1,by rw [_root_.mul_inv_rev]; exact M.mul_mem b.2 a.2⟩
+  inv_mem' {x} a := ⟨a.2,by rw [inv_inv]; exact a.1⟩
+
+theorem cycle_both {R : Type} [Ring R] (M : Submonoid Delta) (f : E R →* Delta)
+    (h : f (cycle R) ∈ M) : f (cycle R) ∈ both M := by
+  refine ⟨h,?_⟩
+  rw [← map_inv,inv_eq_of_mul_eq_one_left (cycle_cube (R := R)),map_mul]
+  exact M.mul_mem h h
+
+theorem common_one (s : Bool) {i j : I} (ij : i ≠ j) :
+    laur s (elem ij 1) = laur false (elem ij 1) := glue s ij 0 (by intro; exact le_rfl)
+
+theorem neg_laurent (x : Laurent) : -x = x := by
+  apply Finsupp.ext
+  intro v
+  exact CharTwo.neg_eq (x v)
+
+theorem common_cycle (s : Bool) : laur s (cycle Laurent) = laur false (cycle Laurent) := by
+  simp only [cycle,turn,map_mul,neg_laurent,common_one s]
+
+theorem nine_generate : Submonoid.closure (Set.range nine) = ⊤ := by
+  let M := Submonoid.closure (Set.range nine)
+  let U := both M
+  have gen (i : Fin 9) : nine i ∈ M := Submonoid.subset_closure ⟨i,rfl⟩
+  have ints (s : Bool) (g : E ℤ) : integer s g ∈ U := by
+    have p : integer s (cycle ℤ) ∈ M := by cases s; exact gen 3; exact gen 6
+    have a : integer s (elem h01 1) ∈ M := by cases s; exact gen 4; exact gen 7
+    have b : integer s (elem h01 (-1)) ∈ M := by cases s; exact gen 5; exact gen 8
+    change g ∈ U.comap (integer s)
+    rw [int_span (U.comap (integer s)) (cycle_both M (integer s) p)
+      (show integer s (elem h01 1) ∈ U from ⟨a,by rw [← map_inv,elementary_inv]; exact b⟩)]
+    trivial
+  have common (x : Laurent) (h : laur false (elem h01 x) ∈ M) :
+      laur false (elem h01 x) ∈ U :=
+    ⟨h,by rw [← map_inv,elementary_inv,neg_laurent]; exact h⟩
+  have coeff (s : Bool) (x : E Laurent) : laur s x ∈ U := by
+    have p : laur s (cycle Laurent) ∈ U := by
+      rw [common_cycle]; exact cycle_both M (laur false) (gen 0)
+    have a : laur s (elem h01 1) ∈ U := by rw [common_one]; exact common _ (gen 1)
+    have b : laur s (elem h01 (X (basisVec 0))) ∈ U := by
+      rw [glue s h01 _ (by intro i; simp [basisVec,Pi.single_apply]; split <;> simp)]
+      exact common _ (gen 2)
+    have orb (g : E ℤ) : laur s (elem h01 (X (mat g *ᵥ basisVec 0))) ∈ U := by
+      rw [← action]
+      exact U.mul_mem (U.mul_mem (ints s g) b) (U.inv_mem (ints s g))
+    change x ∈ U.comap (laur s)
+    rw [laurent_span (U.comap (laur s)) p a orb]
+    trivial
+  have e := full U coeff ints
+  exact top_unique fun g _ => (show g ∈ U by rw [e]; trivial).1
+
+end Sofic.ALT
+end
+
+/-! ## Sofic.Example -/
+
+/-! The concrete example over the complex numbers. -/
+noncomputable section
+namespace Sofic
+open ALT
+abbrev Coeff := GaloisField 2 20
+abbrev Gamma := EL (Fin 80) (MonoidAlgebra Coeff Delta)
+
+theorem example_complex (hALT : ¬ Hyperlinear Delta) :
+    Group.FG Gamma ∧ ¬ LinearlySofic Gamma := by
+  letI : Fintype Coeff := Fintype.ofFinite Coeff
+  have card : Fintype.card Coeff = 2^20 := by
+    rw [← Nat.card_eq_fintype_card]
+    exact GaloisField.card 2 20 (by decide)
+  exact transfer80 card nine nine_generate perfect hALT
+end Sofic
+end
+
+/-! ## Sofic.BaseChange -/
+
+/-! Rank is invariant under every field embedding. -/
+noncomputable section
+namespace Sofic
+open Matrix
+variable {K L : Type*} [Field K] [Field L] {n : Type} [DecidableEq n] [Fintype n]
+
+theorem rank_change (f : K →+* L) (A : Matrix n n K) :
+    (f.mapMatrix A).rank = A.rank := by
+  classical
+  have diag (d : n → K) : (f.mapMatrix (diagonal d)).rank = (diagonal d).rank := by
+    change ((diagonal d).map f).rank = _
+    rw [diagonal_map (map_zero f),rank_diagonal,rank_diagonal]
+    simp
+  have aux (P Q : Matrix n n K) (hp : P.det = 1) (hq : Q.det = 1) (d : n → K) :
+      (f.mapMatrix (P * diagonal d * Q)).rank = (P * diagonal d * Q).rank := by
+    have hu (B : Matrix n n K) (e : B.det = 1) : IsUnit (f.mapMatrix B).det := by
+      rw [← f.map_det,e,map_one]; exact isUnit_one
+    rw [_root_.map_mul,_root_.map_mul,
+      rank_mul_eq_left_of_isUnit_det _ _ (hu _ hq),
+      rank_mul_eq_right_of_isUnit_det _ _ (hu _ hp),
+      rank_mul_eq_left_of_isUnit_det Q _ (hq.symm ▸ isUnit_one),
+      rank_mul_eq_right_of_isUnit_det P _ (hp.symm ▸ isUnit_one),diag]
+  obtain ⟨l,r,d,eq⟩ := Pivot.exists_list_transvec_mul_diagonal_mul_list_transvec A
+  rw [eq]
+  exact aux _ _ (TransvectionStruct.det_toMatrix_prod l) (TransvectionStruct.det_toMatrix_prod r) d
+
+theorem unit_change (f : K →+* L) (A : Matrix n n K) :
+    IsUnit (f.mapMatrix A) ↔ IsUnit A := by
+  rw [isUnit_iff_isUnit_det,isUnit_iff_isUnit_det,← f.map_det]
+  simp [isUnit_iff_ne_zero]
+
+end Sofic
+end
+
+/-! ## Sofic.Embed -/
+
+/-! Any countable characteristic-zero field embeds into the complex numbers. -/
+noncomputable section
+namespace Sofic
+open Cardinal
+
+theorem complex_embedding (K : Type*) [Field K] [CharZero K] [Countable K] :
+    Nonempty (K →+* ℂ) := by
+  obtain ⟨s,hs⟩ := exists_isTranscendenceBasis ℚ K
+  obtain ⟨t,ht⟩ := exists_isTranscendenceBasis ℚ ℂ
+  have huge : ℵ₀ < #ℂ := by rw [Cardinal.mk_complex]; exact aleph0_lt_continuum
+  have eq := IsAlgClosed.cardinal_eq_cardinal_transcendence_basis_of_aleph0_lt'
+    _ ht mk_le_aleph0 huge
+  haveI : Infinite t := by
+    rw [← aleph0_le_mk_iff,← eq]
+    exact huge.le
+  let e : s ↪ t := (nonempty_embedding_nat s).some.trans (Infinite.natEmbedding t)
+  have hw := ht.1.comp e e.injective
+  let B := Algebra.adjoin ℚ (Set.range (Subtype.val : s → K))
+  let a := hs.1.aevalEquiv.symm.trans hw.aevalEquiv
+  let f : B →+* ℂ := (algebraMap (Algebra.adjoin ℚ
+    (Set.range ((Subtype.val : t → ℂ) ∘ e))) ℂ).comp a.toAlgHom.toRingHom
+  have inj : Function.Injective f :=
+    (show Function.Injective (algebraMap (Algebra.adjoin ℚ
+      (Set.range ((Subtype.val : t → ℂ) ∘ e))) ℂ) from Subtype.val_injective).comp a.injective
+  letI : Algebra B ℂ := f.toAlgebra
+  haveI : NoZeroSMulDivisors B ℂ := by
+    constructor
+    intro x y h
+    rw [Algebra.smul_def] at h
+    exact (mul_eq_zero.mp h).imp_left fun hx => inj (hx.trans (map_zero f).symm)
+  haveI : Algebra.IsAlgebraic B K := hs.isAlgebraic
+  exact ⟨(IsAlgClosed.lift (R := B) (S := K) (M := ℂ)).toRingHom⟩
+end Sofic
+end
+
+/-! ## Sofic.Transport -/
+
+/-! Transporting a rank model, one coordinate at a time. -/
+noncomputable section
+namespace Sofic
+open Hilbert Filter Topology
+variable {G : Type*} [Group G] {K : Type*} [Field K]
+
+theorem fg_countable (h : Group.FG G) : Countable G := by
+  obtain ⟨S,hS,fin⟩ := Group.fg_iff.mp h
+  haveI : Countable S := fin.countable
+  haveI : Countable (FreeGroup S) := by
+    have sur : Function.Surjective (FreeGroup.mk : List (S × Bool) → FreeGroup S) := by
+      rintro ⟨l⟩
+      exact ⟨l,rfl⟩
+    exact sur.countable
+  rw [FreeGroup.closure_eq_range] at hS
+  exact (MonoidHom.range_eq_top.mp hS).countable
+
+abbrev Mat (n : ℕ) (K : Type*) := Matrix (Fin n) (Fin n) K
+abbrev Hilb (n : ℕ) := EuclideanSpace ℂ (Fin n)
+
+def interpret (n : ℕ) (f : K →+* ℂ) : Mat n K →+* Op (Hilb n) :=
+  (Matrix.toLinAlgEquiv (PiLp.basisFun 2 ℂ (Fin n))).toRingEquiv.toRingHom.comp f.mapMatrix
+
+theorem interpret_rank {n : ℕ} (f : K →+* ℂ) (A : Mat n K) :
+    rankR (interpret n f A) = (A.rank : ℝ) := by
+  rw [← rank_change f A,Matrix.rank_eq_finrank_range_toLin _
+    (PiLp.basisFun 2 ℂ (Fin n)) (PiLp.basisFun 2 ℂ (Fin n))]
+  rfl
+
+theorem transport [CharZero K] [Countable G] {n : ℕ} (A : G → Mat n K)
+    (hu : ∀ x, IsUnit (A x)) :
+    ∃ B : G → Op (Hilb n), (∀ x, IsUnit (B x)) ∧
+      (∀ x, rankR (B x - 1) = ((A x - 1).rank : ℝ)) ∧
+      (∀ x y, rankR (B (x*y) - B x * B y) = ((A (x*y) - A x * A y).rank : ℝ)) := by
+  let c (p : G × Fin n × Fin n) := A p.1 p.2.1 p.2.2
+  let F := Subfield.closure (Set.range c)
+  haveI : Countable F := by
+    haveI : Countable (Set.range c) := Set.countable_range c
+    exact Cardinal.mk_le_aleph0_iff.mp ((Subfield.cardinalMk_closure_le_max _).trans
+      (max_le Cardinal.mk_le_aleph0 le_rfl))
+  obtain ⟨f⟩ := complex_embedding F
+  let D (x : G) : Mat n F := Matrix.of fun i j =>
+    ⟨A x i j,Subfield.subset_closure (show A x i j ∈ Set.range c from ⟨(x,i,j),rfl⟩)⟩
+  have e (x : G) : F.subtype.mapMatrix (D x) = A x := rfl
+  refine ⟨fun x => interpret n f (D x),fun x => ?_,fun x => ?_,fun x y => ?_⟩
+  · exact ((unit_change F.subtype (D x)).mp (hu x)).map (interpret n f)
+  · rw [← map_one (interpret n f),← map_sub,interpret_rank,← rank_change F.subtype,
+      map_sub,map_one,e]
+  · rw [← map_mul,← map_sub,interpret_rank,← rank_change F.subtype,map_sub,map_mul,e,e,e]
+
+end Sofic
+end
+
+/-! ## Sofic.Main -/
+
+/-! Theorem 1, including all characteristic-zero approximation fields. -/
+noncomputable section
+namespace Sofic
+open Filter Topology Hilbert ALT
+
+/-- Linear soficity using representative sequences in GL over a field K.
+Tiny means that the rank divided by the matrix size tends to zero along ω. -/
+def LinearlySoficOver (K : Type*) [Field K] (G : Type*) [Group G] : Prop :=
+  ∃ (d : ℕ → ℕ) (ω : Ultrafilter ℕ), (∀ i, 0 < d i) ∧ ω.toFilter ≤ atTop ∧
+    ∃ A : G → ∀ i, Mat (d i) K, (∀ x i, IsUnit (A x i)) ∧
+      Tiny d ω (fun i => ((A 1 i - 1).rank : ℝ)) ∧
+      (∀ x y, Tiny d ω (fun i => ((A (x*y) i - A x i * A y i).rank : ℝ))) ∧
+      (∀ x, Tiny d ω (fun i => ((A x i - 1).rank : ℝ)) → x = 1)
+
+theorem assemble {K : Type*} [Field K] {G : Type*} [Group G]
+    {d : ℕ → ℕ} (ω : Ultrafilter ℕ) (A : G → ∀ i, Mat (d i) K)
+    (F : G → Ops d)
+    (single : ∀ i x, rankR (F x i - 1) = ((A x i - 1).rank : ℝ))
+    (prod : ∀ i x y, rankR (F (x*y) i - F x i * F y i) =
+      ((A (x*y) i - A x i * A y i).rank : ℝ))
+    (a : Tiny d ω (fun i => ((A 1 i - 1).rank : ℝ)))
+    (b : ∀ x y, Tiny d ω (fun i => ((A (x*y) i - A x i * A y i).rank : ℝ)))
+    (c : ∀ x, Tiny d ω (fun i => ((A x i - 1).rank : ℝ)) → x = 1) :
+    RankModel ω F := by
+  have one (x : G) : LR ω (F x - 1) ↔ Tiny d ω (fun i => ((A x i - 1).rank : ℝ)) :=
+    iff_of_eq (congrArg (Tiny d ω) (funext fun i => single i x))
+  exact ⟨(one 1).mpr a,fun x y =>
+    (congrArg (Tiny d ω) (funext fun i => prod i x y)).mpr (b x y),
+    fun x h => c x ((one x).mp h)⟩
+
+theorem to_complex {K : Type*} [Field K] [CharZero K] {G : Type*} [Group G]
+    (fg : Group.FG G) (h : LinearlySoficOver K G) : LinearlySofic G := by
+  haveI := fg_countable fg
+  obtain ⟨d,ω,pos,free,A,u,a,b,c⟩ := h
+  choose B hu single prod using fun i => transport (fun x => A x i) (fun x => u x i)
+  exact ⟨d,ω,pos,free,fun x i => B i x,fun x i => hu i x,
+    assemble ω A (fun x i => B i x) single prod a b c⟩
+
+/-- The only external input is the non-hyperlinearity of the concrete double. -/
+theorem theorem1 (hALT : ¬ Hyperlinear Delta) :
+    Group.FG Gamma ∧ ∀ (K : Type*) [Field K] [CharZero K], ¬ LinearlySoficOver K Gamma := by
+  obtain ⟨fg,ns⟩ := example_complex hALT
+  exact ⟨fg,fun _ _ _ h => ns (to_complex fg h)⟩
+
+end Sofic
+end
+
 /-! ## Sofic -/
 
 #print axioms Sofic.Hilbert.lemma2
@@ -2604,3 +4953,18 @@ end Sofic.Arrays
 #print axioms Sofic.Arrays.involution
 #print axioms Sofic.Arrays.shear
 #print axioms Sofic.uniformLaw
+#print axioms Sofic.Flags.lemma5
+#print axioms Sofic.Flags.lemma6
+#print axioms Sofic.Flags.flagLaw
+#print axioms Sofic.proposition7
+#print axioms Sofic.corollary8
+#print axioms Sofic.transfer80
+#print axioms Sofic.ALT.integerEquiv
+#print axioms Sofic.ALT.perfect
+#print axioms Sofic.ALT.nine_generate
+#print axioms Sofic.example_complex
+#print axioms Sofic.rank_change
+#print axioms Sofic.complex_embedding
+#print axioms Sofic.transport
+#print axioms Sofic.to_complex
+#print axioms Sofic.theorem1
